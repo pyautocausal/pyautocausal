@@ -15,7 +15,7 @@ from pathlib import Path
 import os
 
 from pyautocausal.pipelines.example_graph import create_cross_sectional_graph, create_panel_graph
-from pyautocausal.pipelines.mock_data import generate_mock_data
+from tests.utils.mock_data import generate_mock_data
 
 
 def assert_execution_report(graph, output_path):

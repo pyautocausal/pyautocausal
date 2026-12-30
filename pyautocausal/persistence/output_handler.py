@@ -95,20 +95,15 @@ class OutputHandler(ABC):
             json.dumps(jsonify(data), allow_nan=False)
     
     @abstractmethod
-    def save_json(self, name: str, data: Any):
-        """Save data as JSON"""
-        pass
-    
-    @abstractmethod
     def save_csv(self, name: str, data: Any):
         """Save data as CSV"""
         pass
-    
+
     @abstractmethod
     def save_parquet(self, name: str, data: Any):
         """Save data as Parquet"""
         pass
-    
+
     @abstractmethod
     def save_json(self, name: str, data: Any):
         """Save data as JSON"""

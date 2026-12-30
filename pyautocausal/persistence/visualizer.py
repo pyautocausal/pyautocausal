@@ -3,8 +3,6 @@ from typing import Dict, Optional, Set
 import os
 from enum import Enum
 
-# Set up logging
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 def get_node_style(node) -> str:

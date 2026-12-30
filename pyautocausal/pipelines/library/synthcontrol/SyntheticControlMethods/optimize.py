@@ -9,324 +9,206 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-
-from __future__ import absolute_import, division, print_function
+#
+# Modified by PyAutoCausal contributors (2025-2026):
+#   - Replaced cvxpy inner QP solver with SciPy SLSQP with analytical gradient.
+#   - Fixed predictor residual broadcasting and local RNG seeding.
+#   - Removed unused DiffSynth and dead experimental optimizer methods.
 
 import numpy as np
-import pandas as pd
-import cvxpy as cvx
-from scipy.optimize import minimize, differential_evolution
+from scipy.optimize import minimize
 
-class Optimize(object):
-    '''
-    This class is where the Synthetic Controls weights are solved for,
-    More precisely, it contains all methods for parameter estimation, such as:
 
-      W: a (1 x n_controls) matrix 
-        containing the weights assigned to each
-        control unit in the synthetic control. W is contstrained to be convex,
-        that is sum(W)==1 and ∀w∈W, w≥0, each weight is non-negative and all weights sum to one.
-        Referred to as W in Abadie, Diamond, Hainmueller.
-        
-      V: a (len(covariates) x len(covariates)) matrix 
-        representing the relative importance of each covariate. V is constrained to be diagonal, positive semi-definite. 
-        Practcally, this means that the product V.control_covariates and V.treated_covariates
-        will always be non-negative. Further, we constrain sum(V)==1, otherwise there will an infinite
-        number of solutions V*c, where c is a scalar, that assign equal relative importance to each covariate
-        Referred to as V in Abadie, Diamond, Hainmueller.
-        
-      pen: float
-        Coefficient representing the relative importance of minimizing differences between control units and treated unit 
-        BEFORE weighting them (i.e. pairwise difference between control units and treated unit) as compared to
-        AFTER weighting them (synthetic control vs. treated unit).
-        A higher value means that pairwise differences are more important.
-        If pen==0, then pairwise differences do not matter. Thus, if pen==0 optimize will solve for a normal synthetic control.
+class Optimize:
+    """Nested optimizer for Abadie-Diamond-Hainmueller synthetic control weights (W, V)."""
 
-      constant: float
-        Differenced synthetic controls allow for a constant offset (difference) between the treated unit and the synthetic control
-        this constant is solved for here.
-    '''
-    
-    def optimize(self,
-                treated_outcome, treated_covariates,
-                control_outcome, control_covariates, 
-                pairwise_difference,
-                data,
-                placebo,
-                pen, steps=8, 
-                verbose=False):
-        '''
-        Solves the nested optimization function of finding the optimal synthetic control
+    @staticmethod
+    def _solve_weights(
+        v_weights: np.ndarray,
+        treated_predictors: np.ndarray,
+        control_covariates: np.ndarray,
+        pairwise_difference: np.ndarray,
+        pen_coef: float,
+    ) -> np.ndarray | None:
+        """Solve the simplex-constrained convex QP for donor weights W given V."""
+        n_controls = control_covariates.shape[1]
+        x_t = np.asarray(treated_predictors, dtype=float).reshape(-1)
+        x_c = np.asarray(control_covariates, dtype=float)
+        v = np.asarray(v_weights, dtype=float).reshape(-1)
+        d2 = np.square(np.asarray(pairwise_difference, dtype=float))
+        linear_term = float(pen_coef) * (v @ d2)
 
-        placebo: bool
-            indicates whether the optimization is ran for finding the real synthetic control
-            or as part of a placebo-style validity test. If True, only placebo class attributes are affected.
+        def objective(w: np.ndarray) -> float:
+            residual = x_c @ w - x_t
+            return float(np.dot(v, residual * residual) + np.dot(linear_term, w))
 
-        steps: int
-            The number of different initializations of v_0 the gradient descent optimization is ran for
-            Higher values mean longer running time but higher chances of finding a globally optimal solution
+        def gradient(w: np.ndarray) -> np.ndarray:
+            residual = x_c @ w - x_t
+            return 2.0 * (x_c.T @ (v * residual)) + linear_term
 
-        verbose: bool, default=False
-            If true, prints additional detail regarding the state of the optimization
-        '''
-        args = (treated_outcome, treated_covariates,
-                control_outcome, control_covariates,
-                pairwise_difference,
-                pen, placebo, data)
+        w0 = np.full(n_controls, 1.0 / n_controls, dtype=float)
+        bounds = [(0.0, 1.0)] * n_controls
+        constraints = [
+            {
+                "type": "eq",
+                "fun": lambda w: float(np.sum(w) - 1.0),
+                "jac": lambda w: np.ones(n_controls, dtype=float),
+            }
+        ]
+        res = minimize(
+            objective,
+            w0,
+            jac=gradient,
+            method="SLSQP",
+            bounds=bounds,
+            constraints=constraints,
+            options={"ftol": 1e-12, "maxiter": 500},
+        )
+        w_val = res.x
+        if (
+            w_val is None
+            or not np.isfinite(w_val).all()
+            or not np.isclose(w_val.sum(), 1.0, atol=1e-5)
+            or (w_val < -1e-5).any()
+        ):
+            return None
+        w_val = np.clip(w_val, 0.0, None)
+        total = float(w_val.sum())
+        if total <= 0.0 or not np.isfinite(total):
+            return None
+        w_val = w_val / total
+        return w_val.reshape(n_controls, 1)
+
+    def optimize(
+        self,
+        treated_outcome,
+        treated_covariates,
+        control_outcome,
+        control_covariates,
+        pairwise_difference,
+        data,
+        placebo,
+        pen,
+        steps=8,
+        verbose=False,
+    ):
+        """Solve the nested optimization for synthetic control weights."""
+        args = (
+            treated_outcome,
+            treated_covariates,
+            control_outcome,
+            control_covariates,
+            pairwise_difference,
+            pen,
+            placebo,
+            data,
+        )
         if not isinstance(steps, (int, np.integer)) or steps < 1:
             raise ValueError("Synthetic control optimization requires at least one initialization")
         if control_outcome.ndim != 2 or control_outcome.shape[1] == 0:
             raise ValueError("Synthetic control optimization requires at least one donor")
         if placebo:
-            # Each pseudo-treated unit needs its own optimum. Keeping a prior
-            # unit's weights, or the last (possibly worse) optimizer evaluation,
-            # does not produce a fitted placebo synthetic control.
-            placebo_prefix = placebo.replace('-', '_') + '_placebo'
-            setattr(data, placebo_prefix + '_w', None)
-            setattr(data, placebo_prefix + '_min_loss', np.inf)
-        
-        for step in range(steps):
+            placebo_prefix = placebo.replace("-", "_") + "_placebo"
+            setattr(data, placebo_prefix + "_w", None)
+            setattr(data, placebo_prefix + "_min_loss", np.inf)
 
-            #Approach for selecting initial v matrix:
-            #First time, try a uniform v matrix, assigning equal weight to all covariates
-            #Subsequent times, sample a random pmf using the dirichlet distribution
+        for step in range(steps):
             if step == 0:
-                v_0 = np.full(data.n_covariates, 1/data.n_covariates)
+                v_0 = np.full(data.n_covariates, 1 / data.n_covariates)
                 if pen == "auto":
-                    #if pen =="auto", we have an additional parameter to optimize over, so we append it
                     v_0 = np.append(v_0, 0)
             else:
-                #Dirichlet distribution returns a valid pmf over n_covariates states
                 v_0 = self.original_data.rng.dirichlet(np.ones(data.n_covariates))
                 if pen == "auto":
-                    #if pen =="auto", we have an additional parameter to optimize over, so we append it
-                    v_0 = np.append(v_0, self.original_data.rng.lognormal(1.5, 1)) #Still experimenting with what distribution is appropriate
-            
+                    v_0 = np.append(v_0, self.original_data.rng.lognormal(1.5, 1))
 
-            #Required to have non negative values
             if pen != "auto":
-                bnds = tuple((0,1) for _ in range(data.n_covariates))
+                bnds = tuple((0, 1) for _ in range(data.n_covariates))
             else:
-                #if pen =="auto", we have an additional parameter to optimize over, and we need to bound it to be non-negative
-                bnds = tuple((0,20) if ((pen=="auto") and (x==data.n_covariates)) else (0,1) for x in range(data.n_covariates + 1))
+                bnds = tuple(
+                    (0, 20) if x == data.n_covariates else (0, 1)
+                    for x in range(data.n_covariates + 1)
+                )
 
-            #Optimze
-            res = minimize(self.total_loss, v_0,  args=(args),
-                            method='L-BFGS-B', bounds=bnds, 
-                            options={'gtol': 1e-8,'disp':3, 'iprint':3})
-            
-            if verbose:
-                print("Successful:", res.success)
-                print(res.message)
-        
-        weight_name = placebo_prefix + '_w' if placebo else 'w'
+            minimize(
+                self.total_loss,
+                v_0,
+                args=(args),
+                method="L-BFGS-B",
+                bounds=bnds,
+                options={"gtol": 1e-8},
+            )
+
+        weight_name = placebo_prefix + "_w" if placebo else "w"
         fitted_weights = getattr(data, weight_name, None)
         if fitted_weights is None or not np.isfinite(fitted_weights).all():
-            context = f" for {placebo} placebo" if placebo else ''
-            raise ValueError("Synthetic control optimization could not find finite feasible donor weights" + context)
-            
-        if self.method == "DSC":
-            self._update_original_data(placebo)
-
+            context = f" for {placebo} placebo" if placebo else ""
+            raise ValueError(
+                "Synthetic control optimization could not find finite feasible donor weights"
+                + context
+            )
         return
 
-    def total_loss(self, v_0, 
-                    treated_outcome, treated_covariates,
-                    control_outcome, control_covariates, 
-                    pairwise_difference,
-                    pen, placebo, data):
-        '''
-        Solves for w*(v) that minimizes loss function 1 given v,
-        Returns loss from loss function 2 with w=w*(v)
-
-        placebo: bool
-            indicates whether the optimization is ran for finding the real synthetic control
-            or as part of a placebo-style validity test. If True, only placebo class attributes are affected.
-        '''
-
-        assert placebo in [False, "in-time", "in-space"], "TypeError: Placebo must False, 'in-time' or 'in-space'"
+    def total_loss(
+        self,
+        v_0,
+        treated_outcome,
+        treated_covariates,
+        control_outcome,
+        control_covariates,
+        pairwise_difference,
+        pen,
+        placebo,
+        data,
+    ):
+        """Solve for w*(v) minimizing predictor loss and return pre-period outcome MSPE."""
+        if placebo not in (False, "in-time", "in-space"):
+            raise ValueError("Placebo must be False, 'in-time', or 'in-space'")
         if not np.isfinite(v_0).all() or (np.asarray(v_0) < 0).any():
             return float(np.inf)
 
-        n_controls = control_outcome.shape[1]
-        
         if pen == "auto":
-            V = np.diag(v_0[:-1])
-            pen_coef = v_0[-1]
+            v_weights = np.asarray(v_0[:-1], dtype=float)
+            pen_coef = float(v_0[-1])
         else:
-            V = np.diag(v_0)
-            pen_coef = pen
-        
-        # Construct the problem - constrain weights to be non-negative
-        w = cvx.Variable((n_controls, 1), nonneg=True)
-        
-        #Define the objective
+            v_weights = np.asarray(v_0, dtype=float)
+            pen_coef = float(pen)
 
-        # Each predictor contributes one treated-versus-synthetic residual.
-        # Both sides have shape (n_covariates, 1); transposing the treated
-        # vector would broadcast it into a matrix and compare unrelated
-        # covariates against one another.
-        treated_predictors = np.asarray(treated_covariates).reshape(-1, 1)
-        treated_synth_difference = cvx.sum(
-            V @ cvx.square(treated_predictors - control_covariates @ w)
-        )
-
-        pairwise_difference = cvx.sum(V @ (cvx.square(pairwise_difference) @ w))
-        objective = cvx.Minimize(treated_synth_difference + pen_coef*pairwise_difference)
-
-        #Add constraint sum of weights must equal one
-        constraints = [cvx.sum(w) == 1]
-        
-        #Solve problem
-        problem = cvx.Problem(objective, constraints)
-        
-        try: #Try solving using current value of V, if it doesn't work return infinite loss
-            result = problem.solve(verbose=False)
-            if (w.value is None or not np.isfinite(w.value).all()
-                    or not np.isclose(w.value.sum(), 1.0, atol=1e-5)
-                    or (w.value < -1e-5).any()):
+        try:
+            w_value = self._solve_weights(
+                v_weights,
+                treated_covariates,
+                control_covariates,
+                pairwise_difference,
+                pen_coef,
+            )
+            if w_value is None or not np.isfinite(w_value).all():
                 return float(np.inf)
-            residual = treated_outcome - control_outcome @ w.value
+            residual = treated_outcome - control_outcome @ w_value
             loss = float((residual.T @ residual).item())
             if not np.isfinite(loss):
                 return float(np.inf)
         except Exception:
             return float(np.inf)
-       
-        #If loss is smaller than previous minimum, update loss, w and v
+
         if not placebo:
             if loss < data.min_loss:
                 data.min_loss = loss
-                data.w = w.value
-                importance = np.diagonal(V)
-                data.v = (importance / importance.sum() if importance.sum() > 0
-                          else np.full(len(importance), np.nan))
+                data.w = w_value
+                importance_sum = float(v_weights.sum())
+                data.v = (
+                    v_weights / importance_sum
+                    if importance_sum > 0
+                    else np.full(len(v_weights), np.nan)
+                )
                 data.pen = pen_coef
-                data.synth_outcome = data.w.T @ data.control_outcome_all.T #Transpose to make it (n_periods x 1)
+                data.synth_outcome = data.w.T @ data.control_outcome_all.T
                 data.synth_covariates = data.control_covariates @ data.w
-
         else:
-            placebo_prefix = placebo.replace('-', '_') + '_placebo'
-            minimum_name = placebo_prefix + '_min_loss'
+            placebo_prefix = placebo.replace("-", "_") + "_placebo"
+            minimum_name = placebo_prefix + "_min_loss"
             if loss < getattr(data, minimum_name, np.inf):
                 setattr(data, minimum_name, loss)
-                setattr(data, placebo_prefix + '_w', w.value.copy())
-            
-        #Return loss
+                setattr(data, placebo_prefix + "_w", w_value.copy())
+
         return loss
-
-    def _get_dsc_outcome(self, w, control_outcome, periods_pre_treatment, treated_pretreatment_outcome):
-        '''Method used only by DiffSynth (DSC)
-        
-        Arguments:
-
-          w: np.array
-            Weight matrix (n_controls x 1)
-
-          control_outcome: np.array
-            Outcome matrix for all control units for all time periods (n_controls x n_periods_all)
-          
-          periods_pre_treatment: int
-            Integer representing the number of periods before treatment
-
-          treated_pretreatment_outcome: np.array
-            Outcome matrix for treated unit (1 x n_periods_pre_treatment)
-
-        Approach:
-        1. Solve for the differenced synthetic control, less the constant
-        2. Solve for the constant by computing the average difference, in the pre-treatment period, 
-           between the treated unit and (1.)
-        3. Add the constant to all time periods in (1). This is the outcome of the differenced synthtic control.
-        '''
-        #1. Compute synthetic control outcome, less constant
-        synth_outcome =  w.T @ control_outcome.T
-        synth_outcome_pre_treatment = w.T @ control_outcome[:periods_pre_treatment].T
-
-        #2. Constant defined to be average difference between synth and treated unit in the pre-treatment period
-        constant = np.mean(treated_pretreatment_outcome - synth_outcome_pre_treatment)
-
-        #3. Add constant to synthetic control outcome
-        synth_outcome += constant
-
-        return constant, synth_outcome
-   
-    def _update_original_data(self, placebo):
-        '''
-        Used only in DiffSynth / DSC:
-
-        Called at the end of optimization procedure:
-
-        Transcribes relevant results from ModifiedData to OriginalData
-        '''
-        if not placebo:
-            self.original_data.w = self.modified_data.w
-            self.original_data.v = self.modified_data.v
-            self.original_data.pen = self.modified_data.pen
-            self.original_data.synth_constant, self.original_data.synth_outcome = self._get_dsc_outcome(self.original_data.w,
-                                                                                                        self.original_data.control_outcome_all,
-                                                                                                        self.original_data.periods_pre_treatment,
-                                                                                                        self.original_data.treated_outcome)
-        elif placebo == 'in-space':
-            self.original_data.in_space_placebo_w = self.modified_data.in_space_placebo_w
-            self.original_data.pre_post_rmspe_ratio = self.modified_data.pre_post_rmspe_ratio 
-            self.original_data.in_space_placebos = self.modified_data.in_space_placebos
-
-        else: #Update in-time placebo
-            self.original_data.placebo_treatment_period = self.modified_data.placebo_treatment_period
-            self.original_data.placebo_periods_pre_treatment = self.modified_data.placebo_periods_pre_treatment
-            self.original_data.in_time_placebo_w = self.modified_data.in_time_placebo_w
-            _, self.original_data.in_time_placebo_outcome = self._get_dsc_outcome(self.original_data.in_time_placebo_w,
-                                                                                self.original_data.control_outcome_all,
-                                                                                self.original_data.placebo_periods_pre_treatment,
-                                                                                self.original_data.treated_outcome[:self.original_data.placebo_periods_pre_treatment])
-        return 
-    
-    ##########################################################
-    ## ALTERNATE OPTIMIZATION METHODS -- NOT CURRENTLY USED ##
-    ##########################################################
-
-    def diffevo_optimize(self):
-        '''Uses the differential evolution optimizer from scipy to solve for synthetic control'''
-        bounds = [(0,1) for _ in range(self.n_covariates)]
-
-        result = differential_evolution(self.total_loss, bounds)
-        
-        self.v = result.x
-        
-        self.w, loss = self.total_loss(self.v, False)
-        
-        return self.w, loss
-
-
-    def random_optimize(self, steps=10**4):
-        '''
-        "When intelligent approaches fail, throw spaghetti at the wall and see what sticks" - Benito Mussolini
-        
-        The below random samples valid v matrices from a dirichlet distribution,
-        then computes the resulting w*(v) and the total loss associated with it
-        
-        Returns the w*(v) that minimizes total loss, and the total loss
-        '''
-        #Initalize variable to track best w*(v)
-        best_w, min_loss = None, float(np.inf)
-        for i in range(steps):
-            
-            #Generate sample v
-            #Dirichlet distribution returns a valid pmf over n_covariates states
-            v = np.random.dirichlet(np.ones(self.n_covariates), size=1)
-            
-            #Print progress
-            if (i+1)%steps/10 == 0:
-                print('{}%'.format((i+1)%steps/10))
-            
-            #Compute w*(v) and loss for v
-            w, loss = self.total_loss(v, False)
-            
-            #See if w*(v) results in lower loss, if so update best
-            if loss < min_loss:
-                best_w, min_loss = w, loss
-        
-        
-        #Store, print, return best solutions
-        self.w = best_w
-        return best_w, min_loss

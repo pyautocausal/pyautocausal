@@ -9,8 +9,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-
-from __future__ import absolute_import, division, print_function
+#
+# Modified by PyAutoCausal contributors (2025-2026):
+#   - Fixed scalar annotation conversion and off-by-one in-space placebo filtering.
 
 import numpy as np
 #import warning
@@ -205,17 +206,23 @@ class Plot(object):
             ax.set_title("In-space placebo's")
             ax.plot(time, zero_line, 'k--')
 
-            #Plot each placebo
-            ax.plot(time, data.in_space_placebos[0], ('0.7'), label="Placebos")
-            for i in range(1, data.n_controls):
-
-                #If the pre rmspe is not more than
-                #in_space_exclusion_multiple times larger than synth pre rmspe
-                if in_space_exclusion_multiple is not None:
-                  if data.rmspe_df["pre_rmspe"].iloc[i] < in_space_exclusion_multiple*data.rmspe_df["pre_rmspe"].iloc[0]:
-                      ax.plot(time, data.in_space_placebos[i], ('0.7'))
-                else:
-                  ax.plot(time, data.in_space_placebos[i], ('0.7'))
+            # Plot each placebo, filtering by pre-RMSPE threshold against the treated unit (row 0).
+            # In rmspe_df, row 0 is the treated unit and row i + 1 corresponds to control unit i.
+            labeled = False
+            treated_pre_rmspe = data.rmspe_df["pre_rmspe"].iloc[0]
+            for i in range(data.n_controls):
+                if (
+                    in_space_exclusion_multiple is None
+                    or data.rmspe_df["pre_rmspe"].iloc[i + 1]
+                    < in_space_exclusion_multiple * treated_pre_rmspe
+                ):
+                    ax.plot(
+                        time,
+                        data.in_space_placebos[i],
+                        "0.7",
+                        label="Placebos" if not labeled else None,
+                    )
+                    labeled = True
 
             ax.axvline(data.treatment_period-1, linestyle=':', color="gray")
             ax.plot(time, normalized_treated_outcome, 'b-', label=treated_label)

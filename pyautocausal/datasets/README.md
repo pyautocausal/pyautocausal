@@ -19,7 +19,7 @@ assert list(data.columns) == ["id_unit", "t", "treat", "y", "lpop"]
 | `mpdta` | 2,500 × 6 | Raw minimum-wage data. Its `treat` indicates ever-treated units, so it is **not ready for the panel factory**. |
 | `PENN` | 5,328 × 5 | Columns `country`, `year`, `log_gdp`, `dem` and `educ`. The loader handles the underlying semicolon delimiter. Choose an appropriate design and rename columns before estimation. |
 
-These names are defined in [`datasets.__all__`](__init__.py). Other files in this directory, including `lalonde_raw.csv`, are not named public exports. A bundled dataset is an example input, not a guarantee that every estimator supports its design or that default adjustment choices identify an effect.
+These names are defined in [`datasets.__all__`](__init__.py). A bundled dataset is an example input, not a guarantee that every estimator supports its design or that default adjustment choices identify an effect.
 
 ## Minimum-wage preparation
 

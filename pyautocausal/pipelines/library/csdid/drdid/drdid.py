@@ -1,10 +1,10 @@
+import warnings
+
 import numpy as np
 from numpy import ndarray
 import statsmodels.api as sm
 from .utils import *
 
-import numpy as np
-import statsmodels.api as sm
 def drdid_rc(y, post, D, covariates, i_weights=None):
 
     # Convert inputs to numpy arrays
@@ -33,7 +33,7 @@ def drdid_rc(y, post, D, covariates, i_weights=None):
     pscore_model = sm.GLM(D, int_cov, family=sm.families.Binomial(), freq_weights=i_weights)
     pscore_results = pscore_model.fit()
     if not pscore_results.converged:
-        print("Warning: glm algorithm did not converge")
+        warnings.warn("GLM algorithm did not converge")
     if np.any(np.isnan(pscore_results.params)):
         raise ValueError("Propensity score model coefficients have NA components. \n Multicollinearity (or lack of variation) of covariates is a likely reason.")
     ps_fit = pscore_results.predict()
@@ -217,7 +217,7 @@ def drdid_panel(y1, y0, D, covariates, i_weights=None):
     # print(D.mean())
     # print(pscore_results.summary2())
     if not pscore_results.converged:
-        print("Warning: glm algorithm did not converge")
+        warnings.warn("GLM algorithm did not converge")
     if np.any(np.isnan(pscore_results.params)):
         raise ValueError("Propensity score model coefficients have NA components. \n Multicollinearity (or lack of variation) of covariates is a likely reason.")
     ps_fit = pscore_results.predict()

@@ -6,7 +6,7 @@ import pytest
 
 from pyautocausal.pipelines.example_graph import simple_graph
 from pyautocausal.orchestration.graph import ExecutableGraph
-from pyautocausal.pipelines.mock_data import generate_mock_data
+from tests.utils.mock_data import generate_mock_data
 from pyautocausal.persistence.notebook_export import NotebookExporter
 import nbformat
 

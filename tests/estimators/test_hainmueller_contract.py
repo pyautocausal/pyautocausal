@@ -105,8 +105,7 @@ def test_placebo_retains_best_fit_instead_of_last_objective_evaluation(placebo):
 def test_solver_failure_reports_deliberate_error_without_reusing_old_weights(monkeypatch, placebo):
     from types import SimpleNamespace
     from pyautocausal.pipelines.library.synthcontrol.SyntheticControlMethods.optimize import Optimize
-    import cvxpy
-    monkeypatch.setattr(cvxpy.Problem, 'solve', lambda *args, **kwargs: np.inf)
+    monkeypatch.setattr(Optimize, '_solve_weights', staticmethod(lambda *args, **kwargs: None))
     optimizer = Optimize()
     optimizer.method = 'SC'
     data = SimpleNamespace(n_covariates=1, w=None, min_loss=np.inf,

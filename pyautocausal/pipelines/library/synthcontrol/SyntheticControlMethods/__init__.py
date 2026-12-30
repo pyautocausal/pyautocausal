@@ -9,6 +9,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# Modified by PyAutoCausal contributors (2025-2026):
+#   - Removed unused DiffSynth export and stale __version__ module.
 
-from .__version__ import __version__
-from .main import Synth, DiffSynth
+from .main import Synth
