@@ -7,11 +7,9 @@ from statsmodels.base.wrapper import ResultsWrapper
 
 from pyautocausal.core.results import EstimationResult, InferenceStatus
 from pyautocausal.persistence.output_config import OutputConfig
-from pyautocausal.persistence.parameter_mapper import make_transformable
 from pyautocausal.pipelines.library.specifications import BaseSpec
 
 
-@make_transformable
 def format_estimation_summary(result: EstimationResult) -> str:
     """Capability-driven text summary for any ``EstimationResult``.
 
@@ -83,7 +81,6 @@ def format_estimation_summary(result: EstimationResult) -> str:
     return "\n".join(lines)
 
 
-@make_transformable
 def write_linear_models_to_summary(res: BaseSpec) -> str:
     """Write linear models summary to text."""
     # Handle the case where res is a BaseSpec object with a model attribute
@@ -103,7 +100,6 @@ def write_linear_models_to_summary(res: BaseSpec) -> str:
         return f"Error creating summary: {str(e)}"
     
 
-@make_transformable
 def write_statsmodels_to_summary(res: BaseSpec) -> str:
     """Write statsmodels summary to text."""
     # Handle the case where res is a BaseSpec object with a model attribute
@@ -123,7 +119,6 @@ def write_statsmodels_to_summary(res: BaseSpec) -> str:
         return f"Error creating summary: {str(e)}"
 
 
-@make_transformable
 def write_sklearn_summary(res: BaseEstimator) -> str:
     """Write sklearn model summary to text."""
     output = []
@@ -134,7 +129,6 @@ def write_sklearn_summary(res: BaseEstimator) -> str:
     return "\n".join(output)
 
 
-@make_transformable
 def write_statsmodels_summary_notebook(output: Any) -> None:
     """Display statsmodels summary in a notebook."""
     print(output)
@@ -145,7 +139,6 @@ def display_cs_results_notebook(output: Any) -> None:
     print(output)
 
 
-@make_transformable
 def write_hainmueller_summary(spec, output_config: Optional[OutputConfig] = None) -> str:
     """
     Write a text summary of Hainmueller Synthetic Control results.
@@ -205,7 +198,6 @@ def write_hainmueller_summary(spec, output_config: Optional[OutputConfig] = None
     return summary_text
 
 
-@make_transformable 
 def write_balance_summary_table(spec) -> str:
     """
     Write a text summary of balance test results.
@@ -258,7 +250,6 @@ def write_balance_summary_table(spec) -> str:
     return "\n".join(summary_lines)
 
 
-@make_transformable
 def write_uplift_summary(spec) -> str:
     """
     Write a text summary of uplift modeling results.

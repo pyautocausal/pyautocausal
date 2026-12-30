@@ -1,25 +1,25 @@
 # Bundled datasets
 
-All five public datasets ship with PyAutoCausal and load as pandas DataFrames. No download is needed. Copy a frame before preparing it so you do not modify the module-level example data:
+All five public datasets ship with PyAutoCausal and load lazily as fresh pandas DataFrames on demand (nothing is read at import time). Prefer the explicit `load_*()` loaders; module-level attributes remain available lazily via PEP 562 `__getattr__`:
 
 ```python
-from pyautocausal.datasets import minimum_wage
+from pyautocausal.datasets import load_minimum_wage
 
-data = minimum_wage.copy()
+data = load_minimum_wage()
 assert list(data.columns) == ["id_unit", "t", "treat", "y", "lpop"]
 ```
 
-## Public exports in 0.1.2
+## Public exports in 0.2.0
 
-| Import name | Rows × columns | Contents and preparation |
+| Loader / attribute | Rows × columns | Contents and preparation |
 | --- | --- | --- |
-| `minimum_wage` | 2,500 × 5 | Prepared panel: 500 units over 2003–2007; `treat` is zero before adoption and one afterward; `lpop` is a covariate. |
-| `california_prop99` | 1,209 × 8 | 39 states over 1970–2000. Rename/select the outcome and design columns as in the [California example](../../examples/scripts/california_prop99.py). |
-| `lalonde` | 614 × 10 | Cross-sectional data with `treat`, `y`, `id_unit` and candidate controls. Select and encode covariates explicitly; `race` is categorical. |
-| `mpdta` | 2,500 × 6 | Raw minimum-wage data. Its `treat` indicates ever-treated units, so it is **not ready for the panel factory**. |
-| `PENN` | 5,328 × 5 | Columns `country`, `year`, `log_gdp`, `dem` and `educ`. The loader handles the underlying semicolon delimiter. Choose an appropriate design and rename columns before estimation. |
+| `load_minimum_wage()` / `minimum_wage` | 2,500 × 5 | Prepared panel: 500 units over 2003–2007; `treat` is zero before adoption and one afterward; `lpop` is a covariate. |
+| `load_california_prop99()` / `california_prop99` | 1,209 × 8 | 39 states over 1970–2000. Rename/select the outcome and design columns as in the [California example](../../examples/scripts/california_prop99.py). |
+| `load_lalonde()` / `lalonde` | 614 × 10 | Cross-sectional data with `treat`, `y`, `id_unit` and candidate controls. Select and encode covariates explicitly; `race` is categorical. |
+| `load_mpdta()` / `mpdta` | 2,500 × 6 | Raw minimum-wage data. Its `treat` indicates ever-treated units, so it is **not ready for the panel factory**. |
+| `load_penn()` / `PENN` | 5,328 × 5 | Columns `country`, `year`, `log_gdp`, `dem` and `educ`. The loader handles the underlying semicolon delimiter. Choose an appropriate design and rename columns before estimation. |
 
-These names are defined in [`datasets.__all__`](__init__.py). A bundled dataset is an example input, not a guarantee that every estimator supports its design or that default adjustment choices identify an effect.
+Use `list_datasets()` and `load_dataset(name)` for programmatic access. A bundled dataset is an example input, not a guarantee that every estimator supports its design or that default adjustment choices identify an effect.
 
 ## Minimum-wage preparation
 

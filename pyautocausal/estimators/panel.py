@@ -11,7 +11,6 @@ from linearmodels import BetweenOLS, FirstDifferenceOLS, PanelOLS, RandomEffects
 
 from pyautocausal.core.results import EffectEstimate, EstimationResult
 from pyautocausal.core.spec import CausalSpec
-from pyautocausal.persistence.parameter_mapper import make_transformable
 
 from ._helpers import default_formula, effect_from_regression_model, legacy_spec_to_causal_spec
 
@@ -247,31 +246,26 @@ def _fit_panel_wrapper(estimator: Any, spec: Any, *, design: str = "panel"):
     return spec
 
 
-@make_transformable
 def fit_panel_ols(spec):
     """Fit Panel OLS regression using linearmodels."""
     return _fit_panel_wrapper(PanelOLSEstimator(), spec, design="panel")
 
 
-@make_transformable
 def fit_did_panel(spec):
     """Fit Difference-in-Differences using Panel OLS with entity and time fixed effects."""
     return _fit_panel_wrapper(DiDPanelEstimator(), spec, design="did")
 
 
-@make_transformable
 def fit_random_effects(spec):
     """Fit Random Effects regression using linearmodels."""
     return _fit_panel_wrapper(RandomEffectsEstimator(), spec, design="panel")
 
 
-@make_transformable
 def fit_first_difference(spec):
     """Fit First Difference regression using linearmodels."""
     return _fit_panel_wrapper(FirstDifferenceEstimator(), spec, design="panel")
 
 
-@make_transformable
 def fit_between_estimator(spec):
     """Fit Between estimator regression using linearmodels."""
     return _fit_panel_wrapper(BetweenEstimator(), spec, design="panel")

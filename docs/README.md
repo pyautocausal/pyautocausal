@@ -16,7 +16,7 @@ These guides describe the 0.1.2 APIs and supported workflows. Start with the [in
 - [Pipeline guide](pipeline-guide.md): construct nodes and branches, bind arguments, merge graphs, inspect failures and reset execution.
 - [Function argument mapping](wrapper_functions.md): adapters and argument maps, including notebook-export restrictions.
 - [Architecture](design-document.md): implemented modules, execution lifecycle and extension boundaries.
-- [Data validation](../pyautocausal/data_validation/README.md): validators, configuration and custom checks.
+- [Data requirements and validation](data-requirements.md): `DataPrepPipeline`, `AutoCleaner`, and causal design checks.
 
 ## Maintain and release the project
 
@@ -24,6 +24,6 @@ These guides describe the 0.1.2 APIs and supported workflows. Start with the [in
 - [Issue triage](issue-triage.md): completed correctness criteria and the remaining enhancements.
 - [Changelog](../CHANGELOG.md): corrections that can change estimates and saved output.
 
-The base installation can estimate models and generate notebooks. The `notebooks` extra executes notebooks and produces HTML; `doubleml` enables the separate DoubleML wrapper; `all` includes both. Generated notebooks still require PyAutoCausal and the relevant dependencies in their executing environment.
+The base installation supports estimation, artifact persistence, and headless report export (`export_outputs(..., headless=True)`). The `notebooks` extra adds `nbformat`, `nbconvert`, `nbclient`, and `ipykernel` for notebook and HTML generation; `doubleml` enables the separate DoubleML wrapper; `all` includes both. Generated notebooks still require PyAutoCausal and the relevant dependencies in their executing environment.
 
 Model selection and data validation do not establish causal identification. Review assumptions, the retained sample and reported inference status before interpreting an estimate.

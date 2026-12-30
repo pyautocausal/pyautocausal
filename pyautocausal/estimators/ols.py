@@ -17,7 +17,6 @@ from sklearn.preprocessing import StandardScaler
 
 from pyautocausal.core.results import EffectEstimate, EstimationResult, InferenceStatus
 from pyautocausal.core.spec import CausalSpec
-from pyautocausal.persistence.parameter_mapper import make_transformable
 
 from ._helpers import default_formula, effect_from_regression_model, legacy_spec_to_causal_spec
 
@@ -224,7 +223,6 @@ class DoubleLassoEstimator:
         )
 
 
-@make_transformable
 def fit_ols(spec, weights: Optional[np.ndarray] = None):
     """Fit OLS/WLS on a ``CausalSpec`` (returning ``EstimationResult``) or legacy spec."""
     if isinstance(spec, CausalSpec):
@@ -242,7 +240,6 @@ def fit_ols(spec, weights: Optional[np.ndarray] = None):
     return spec
 
 
-@make_transformable
 def fit_weighted_ols(spec):
     """Fit weighted OLS on a ``CausalSpec`` or legacy spec."""
     if isinstance(spec, CausalSpec):
@@ -256,7 +253,6 @@ def fit_weighted_ols(spec):
     return spec
 
 
-@make_transformable
 def fit_double_lasso(spec, alpha: float = 0.1, cv_folds: int = 5):
     """Fit Double Lasso on a ``CausalSpec`` or legacy spec."""
     estimator = DoubleLassoEstimator(alpha=alpha, cv_folds=cv_folds)

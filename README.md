@@ -30,7 +30,7 @@ python -m pip install 'pyautocausal[all] @ https://github.com/pyautocausal/pyaut
 
 [Release notes and checksums](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.1.2) identify the corrected artifacts and source commit. The downloadable source archive is also installable with pip.
 
-The base package supports estimation, saving results and generating notebook files. Executing notebooks and calling `export_outputs` require `notebooks` or `all`. The `doubleml` extra is only needed for the separate DoubleML wrapper. For a source checkout and tests, see [Contributing](CONTRIBUTING.md).
+The base package supports estimation, saving results, and headless report export (`export_outputs(..., headless=True)`). Generating and executing notebooks (`NotebookExporter` and default `export_outputs`) require `notebooks` or `all`. The `doubleml` extra is only needed for the separate DoubleML wrapper. For a source checkout and tests, see [Contributing](CONTRIBUTING.md).
 
 ## A regression with an explicit specification
 

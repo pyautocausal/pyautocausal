@@ -89,7 +89,7 @@ def test_export_failure_is_raised_and_recorded(tmp_path, monkeypatch, stage):
     def fail(*args, **kwargs):
         raise RuntimeError('deliberate export failure')
 
-    method = 'export_notebook' if stage == 'notebook' else 'export_and_run_to_html'
+    method = 'export_notebook' if stage == 'notebook' else 'run_existing_notebook_to_html'
     monkeypatch.setattr(NotebookExporter, method, fail)
     with pytest.raises(RuntimeError, match='deliberate export failure'):
         export_outputs(graph, df=data, output_path=tmp_path)

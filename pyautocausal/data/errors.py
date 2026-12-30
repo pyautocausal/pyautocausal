@@ -75,3 +75,12 @@ class DataValidationError(ValueError):
         self.report = report
         # Alias retained for callers inspecting validation_result
         self.validation_result = report
+
+    def with_node_context(self, node_name: str) -> "DataValidationError":
+        """Recreate this error prefixed with the failing orchestration node name."""
+        enhanced_message = f"Error in node '{node_name}': {self.args[0]}"
+        recreated = DataValidationError(enhanced_message, self.report)
+        for attr in ("cleaning_metadata", "cleaning_history"):
+            if hasattr(self, attr):
+                setattr(recreated, attr, getattr(self, attr))
+        return recreated

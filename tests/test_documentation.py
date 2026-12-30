@@ -32,6 +32,28 @@ def test_readme_local_links_resolve():
         assert (ROOT / target.split('#')[0]).exists(), target
 
 
+def test_all_markdown_local_links_resolve():
+    md_files = [
+        ROOT / 'README.md',
+        ROOT / 'CONTRIBUTING.md',
+        ROOT / 'CHANGELOG.md',
+        ROOT / 'examples' / 'README.md',
+        *sorted((ROOT / 'docs').glob('*.md')),
+    ]
+    for md_file in md_files:
+        if not md_file.exists():
+            continue
+        text = md_file.read_text(encoding='utf-8')
+        for target in re.findall(r'\]\(([^)]+)\)', text):
+            if '://' in target or target.startswith('#') or target.startswith('mailto:'):
+                continue
+            rel = target.split('#')[0]
+            if not rel:
+                continue
+            resolved = (md_file.parent / rel).resolve()
+            assert resolved.exists(), f"{md_file.relative_to(ROOT)} -> broken link {target}"
+
+
 def test_documented_basic_graph():
     source = (ROOT / 'docs/pipeline-guide.md').read_text()
     example = re.findall(r'```python\n(.*?)```', source, re.S)[0]

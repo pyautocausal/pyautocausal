@@ -4,9 +4,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pyautocausal.pipelines.example_graph import create_cross_sectional_graph
+from pyautocausal.pipelines import create_cross_sectional_graph
 from pyautocausal.orchestration.nodes import NodeExecutionError
-from pyautocausal.pipelines.example_graph.core import create_panel_cleaner
+from pyautocausal.pipelines.base import create_panel_cleaner
 from pyautocausal.pipelines.library.estimators import fit_ols
 from pyautocausal.pipelines.library.specifications import (
     create_cross_sectional_specification, create_did_specification,

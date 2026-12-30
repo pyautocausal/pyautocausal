@@ -41,6 +41,7 @@ def test_invalid_doubleml_inputs(kwargs):
 
 def test_every_public_dataset_resolves():
     import pyautocausal.datasets as data
-    for name in data.__all__:
+    for name in data.list_datasets():
+        assert not data.load_dataset(name).empty
         assert not getattr(data, name).empty
-    assert list(data.PENN.columns) == ['country', 'year', 'log_gdp', 'dem', 'educ']
+    assert list(data.load_penn().columns) == ['country', 'year', 'log_gdp', 'dem', 'educ']

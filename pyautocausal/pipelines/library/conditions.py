@@ -1,7 +1,6 @@
 from typing import Callable, Any
 import pandas as pd
 import numpy as np
-from pyautocausal.persistence.parameter_mapper import make_transformable
 
 
 def is_continuous(series: pd.Series) -> bool:
@@ -39,7 +38,6 @@ def index_relative_time(df: pd.DataFrame) -> pd.DataFrame:
 
 # Time-related functions (moved from TimeConditions class)
 
-@make_transformable
 def has_minimum_periods(df: pd.DataFrame, min_periods: int = 3) -> bool:
     """
     Check if dataset has at least the specified number of time periods.
@@ -56,7 +54,6 @@ def has_minimum_periods(df: pd.DataFrame, min_periods: int = 3) -> bool:
     return df['t'].nunique() >= min_periods
 
 
-@make_transformable
 def has_multiple_periods(df: pd.DataFrame) -> bool:
     """
     Check if dataset has multiple time periods.
@@ -72,7 +69,6 @@ def has_multiple_periods(df: pd.DataFrame) -> bool:
     return df['t'].nunique() > 1
 
 
-@make_transformable
 def has_single_period(df: pd.DataFrame) -> bool:
     """
     Check if dataset has only a single time period.
@@ -88,7 +84,6 @@ def has_single_period(df: pd.DataFrame) -> bool:
     return df['t'].nunique() <= 1
 
 
-@make_transformable
 def has_staggered_treatment(df: pd.DataFrame) -> bool:
     """
     Check if treatment timing is staggered across units.
@@ -113,7 +108,6 @@ def has_staggered_treatment(df: pd.DataFrame) -> bool:
     return treatment_starts.nunique(dropna=True) > 1
 
 
-@make_transformable
 def has_minimum_pre_periods(df: pd.DataFrame, min_periods: int = 3) -> bool:
     """
     Check if there are enough pre-treatment periods.
@@ -131,7 +125,6 @@ def has_minimum_pre_periods(df: pd.DataFrame, min_periods: int = 3) -> bool:
     return df[df['relative_time'] < 0]['relative_time'].nunique() >= min_periods
 
 
-@make_transformable
 def has_minimum_post_periods(df: pd.DataFrame, min_periods: int = 2) -> bool:
     """
     Check if there are enough post-treatment periods.
@@ -151,7 +144,6 @@ def has_minimum_post_periods(df: pd.DataFrame, min_periods: int = 2) -> bool:
 
 # Treatment-related functions (moved from TreatmentConditions class)
 
-@make_transformable
 def has_multiple_treated_units(df: pd.DataFrame) -> bool:
     """
     Check if dataset has multiple treated units.
@@ -164,7 +156,6 @@ def has_multiple_treated_units(df: pd.DataFrame) -> bool:
     """
     return len(df[df['treat']==1]['id_unit'].unique()) > 1
 
-@make_transformable
 def has_single_treated_unit(df: pd.DataFrame) -> bool:
     """
     Check if dataset has exactly one treated unit.
@@ -177,7 +168,6 @@ def has_single_treated_unit(df: pd.DataFrame) -> bool:
     """
     return len(df[df['treat']==1]['id_unit'].unique()) == 1
 
-@make_transformable
 def has_never_treated_units(df: pd.DataFrame) -> bool:
     """
     Check if dataset has never treated units.
@@ -192,7 +182,6 @@ def has_never_treated_units(df: pd.DataFrame) -> bool:
     ever_treated_units = df[df['treat'] == 1]['id_unit'].unique()
     return len(set(all_units) - set(ever_treated_units)) > 0
 
-@make_transformable
 def has_sufficient_never_treated_units(df: pd.DataFrame, min_percentage: float = 0.1) -> bool:
     """
     Check if dataset has sufficient never-treated units for Callaway & Sant'Anna estimation.
@@ -224,7 +213,6 @@ def has_sufficient_never_treated_units(df: pd.DataFrame, min_percentage: float =
 
     return never_treated_percentage >= min_percentage
 
-@make_transformable
 def has_covariate_imbalance(df: pd.DataFrame, threshold: float = 0.5, imbalance_threshold: float = 0.25) -> bool:
     """
     Check if there is covariate imbalance between treatment and control groups.

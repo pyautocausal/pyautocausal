@@ -288,7 +288,7 @@ def test_synthetic_covariate_solver_matches_official_r_reference():
 
 
 def test_cross_sectional_public_pipeline_keeps_positive_treatment_effect(tmp_path):
-    from pyautocausal.pipelines.example_graph import create_cross_sectional_graph
+    from pyautocausal.pipelines import create_cross_sectional_graph
     rng = np.random.default_rng(4)
     treatment = np.repeat([1, 0], 100)
     # Exact balanced X distributions prevent adjustment from changing the effect.

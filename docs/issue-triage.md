@@ -27,7 +27,7 @@ The [final-main CI](https://github.com/pyautocausal/pyautocausal/actions/runs/38
 | --- | --- |
 | #43: alternative bindings and deterministic graph execution | `tests/orchestration/test_execution_correctness.py`: active alternatives, ambiguous providers, late skips, nested merges, named optional inputs and reset after failure. |
 | #62: identifiers remain labels | `tests/integration/test_public_cleaning_policies.py` compares numeric/string panel IDs; `test_input_control_contract.py` verifies equivalent cross-sectional estimates and exclusion of ID/time columns. |
-| #64: audited missing-data policy | `tests/data_cleaning/test_cleaning_correctness.py` and public cleaning tests check threshold boundaries, original denominators, rejection, dropped rows and post-cleaning design validation. |
+| #64: audited missing-data policy | `tests/data/test_data_prep.py` and public cleaning tests check threshold boundaries, original denominators, rejection, dropped rows and post-cleaning design validation. |
 | #58: branch composition | `tests/pipelines/test_branch_prerequisites.py` checks missing prerequisites and valid construction; orchestration regressions check composed results. |
 | #42: faithful failure diagnostics | `tests/persistence/test_report_export_contract.py` checks propagated notebook/HTML errors and recorded export stages; execution tests preserve failed/skipped node states. |
 | #38: installed notebook execution | `scripts/smoke_installed.py` runs outside the checkout; notebook regressions verify the current interpreter, replayed values and numerical estimates. |

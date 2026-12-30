@@ -43,13 +43,13 @@ Tests must verify the behavior that failed: known treatment effects, row-order i
 
 CI tests base and all-extra wheel installations outside the source checkout for each supported Python version. All-extra wheels also run the fast suite against freshly resolved dependencies, separately from the locked development environment. To reproduce locally, create a new virtual environment, install the wheel (with `[all]` for extras), change into a temporary directory, and run the absolute path to `scripts/smoke_installed.py` with `python -I` and `--mode base` or `--mode all`.
 
-For the current 0.1.2 wheel, after `poetry build`:
+For the current 0.2.0 wheel, after `poetry build`:
 
 ```bash
 repo_dir="$PWD"
 wheel_check_dir="$(mktemp -d)"
 python3.12 -m venv "$wheel_check_dir/venv"
-"$wheel_check_dir/venv/bin/python" -m pip install "$repo_dir/dist/pyautocausal-0.1.2-py3-none-any.whl[all]"
+"$wheel_check_dir/venv/bin/python" -m pip install "$repo_dir/dist/pyautocausal-0.2.0-py3-none-any.whl[all]"
 cd "$wheel_check_dir"
 MPLBACKEND=Agg "$wheel_check_dir/venv/bin/python" -I "$repo_dir/scripts/smoke_installed.py" --mode all
 cd "$repo_dir"

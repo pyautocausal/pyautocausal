@@ -15,7 +15,6 @@ from pyautocausal._backends.synthdid.utils import panel_matrices
 from pyautocausal._backends.synthdid.vcov import synthdid_se
 from pyautocausal.core.results import EffectEstimate, EstimationResult, InferenceStatus
 from pyautocausal.core.spec import CausalSpec
-from pyautocausal.persistence.parameter_mapper import make_transformable
 
 from ._helpers import legacy_spec_to_causal_spec
 
@@ -228,7 +227,6 @@ class HainmuellerSynthEstimator:
         )
 
 
-@make_transformable
 def fit_synthdid_estimator(spec):
     """Fit a Synthetic Difference-in-Differences estimator."""
     if isinstance(spec, CausalSpec):
@@ -244,7 +242,6 @@ def fit_synthdid_estimator(spec):
     return spec
 
 
-@make_transformable
 def fit_hainmueller_synth_estimator(spec):
     """Fit a Hainmueller Synthetic Control estimator."""
     if isinstance(spec, CausalSpec):
@@ -258,7 +255,6 @@ def fit_hainmueller_synth_estimator(spec):
     return spec
 
 
-@make_transformable
 def fit_hainmueller_placebo_test(
     spec, n_placebo: int = 1, random_state: Optional[int] = 42
 ):

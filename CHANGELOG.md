@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0 — Architecture refactor & extensibility baseline (unreleased)
+
+### Breaking changes
+
+- Removed deprecated legacy shims and scaffolding: `pyautocausal.orchestration.simple_graph`, `pyautocausal.persistence.yaml_codec`, `pyautocausal.persistence.parameter_mapper` (`@make_transformable`), `@expose_in_notebook`, `pyautocausal.data_validation`, `pyautocausal.data_cleaning`, `pyautocausal.data_cleaner_interface`, and `pyautocausal.causal_methods.double_ml`.
+- Renamed `pyautocausal.pipelines.example_graph` to modular `pyautocausal.pipelines` (`base`, `cross_sectional`, `panel`); use `from pyautocausal import create_panel_graph, create_cross_sectional_graph`.
+- `ExecutableGraph` now composes an internal `nx.DiGraph` (`graph.networkx_graph`) instead of inheriting from `nx.DiGraph`.
+- Moved `nbformat` into the optional `notebooks` extra (`pip install 'pyautocausal[notebooks]'`). Base installs support estimation, artifact sinks, and headless export (`export_outputs(..., headless=True)`).
+
+### New architecture & extensibility
+
+- **Core contracts & registries (`pyautocausal.core`):** Added `DatasetSchema`, `CausalSpec`, canonical `EstimationResult` / `EffectEstimate` / `InferenceStatus`, and extensible `PluginRegistry` instances (`ESTIMATOR_REGISTRY`, `PIPELINE_REGISTRY`, `SINK_REGISTRY`, `DATA_STEP_REGISTRY`) with `importlib.metadata` entry-point discovery.
+- **Consolidated data preparation (`pyautocausal.data`):** Unified validation and cleaning into composable `DataStep` / `DataPrepPipeline` stages alongside the `AutoCleaner` facade.
+- **Modular estimators & isolated backends (`pyautocausal.estimators`, `pyautocausal._backends`):** Split monolithic estimators into dedicated modules (`ols`, `panel`, `staggered_did`, `dml`, `uplift`, `synthetic`) returning canonical `EstimationResult` objects, with capability-driven summary formatting (`format_estimation_summary`) and plotting (`plot_estimation_result`).
+- **Decoupled orchestration & persistence:** Added `RunResult` snapshots (`graph.run(...)`), multi-way `RouterNode`, `ExecutionHook` / `BaseExecutionHook`, `ArtifactSink` (`LocalFileSink`, `MemorySink`, `CompositeSink`), `ExecutableGraph.replace_node()`, headless `export_outputs()`, and lazy `pyautocausal.datasets` loaders (`load_*()`).
+
 ## 0.1.2 — 2026-10-12 correctness release
 
 Correction notes, the wheel and source archive are available in the [GitHub release](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.1.2). GitHub and PyPI publication are separate; use the installation instructions in the [README](README.md#installation) to obtain this corrected version.

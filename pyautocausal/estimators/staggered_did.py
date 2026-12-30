@@ -14,7 +14,6 @@ from scipy.stats import norm
 from pyautocausal._backends.csdid.att_gt import ATTgt
 from pyautocausal.core.results import EffectEstimate, EstimationResult, InferenceStatus
 from pyautocausal.core.spec import CausalSpec
-from pyautocausal.persistence.parameter_mapper import make_transformable
 
 from ._helpers import legacy_spec_to_causal_spec
 
@@ -352,13 +351,11 @@ def _fit_cs_wrapper(spec: Any, *, control_group: str, random_state: Optional[int
     return spec
 
 
-@make_transformable
 def fit_callaway_santanna_estimator(spec, random_state: Optional[int] = 42):
     """Fit Callaway & Sant'Anna (2021) using never-treated controls."""
     return _fit_cs_wrapper(spec, control_group="never_treated", random_state=random_state)
 
 
-@make_transformable
 def fit_callaway_santanna_nyt_estimator(spec, random_state: Optional[int] = 42):
     """Fit Callaway & Sant'Anna (2021) using not-yet-treated controls."""
     return _fit_cs_wrapper(spec, control_group="not_yet_treated", random_state=random_state)

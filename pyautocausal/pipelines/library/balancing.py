@@ -5,11 +5,9 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from pyautocausal.persistence.parameter_mapper import make_transformable
 from pyautocausal.pipelines.library.specifications import DiDSpec
 
 
-@make_transformable
 def compute_balance_tests(spec: Union[DiDSpec, 'StaggeredDiDSpec', 'EventStudySpec', 'CrossSectionalSpec']) -> Union[DiDSpec, 'StaggeredDiDSpec', 'EventStudySpec', 'CrossSectionalSpec']:
     """
     Compute balance tests on control variables for any specification type.
