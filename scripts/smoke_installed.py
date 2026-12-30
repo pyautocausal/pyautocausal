@@ -39,7 +39,7 @@ def main():
             nbformat.write(nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell('print(6 * 7)')]), path)
             html = run_notebook_and_create_html(path)
             assert html.exists() and '42' in html.read_text()
-            from pyautocausal.causal_methods.double_ml import double_ml_estimation
+            from pyautocausal.estimators.dml import double_ml_estimation
             rng = np.random.default_rng(12)
             x = rng.normal(size=300)
             d = x + rng.normal(size=300)
@@ -49,7 +49,7 @@ def main():
         else:
             assert importlib.util.find_spec('doubleml') is None
             assert importlib.util.find_spec('nbconvert') is None
-            from pyautocausal.causal_methods.double_ml import double_ml_estimation
+            from pyautocausal.estimators.dml import double_ml_estimation
             try:
                 double_ml_estimation(pd.DataFrame())
             except ImportError as exc:

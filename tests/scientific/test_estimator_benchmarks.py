@@ -12,8 +12,8 @@ from pyautocausal.pipelines.library.estimators import (
     fit_double_ml_binary, fit_s_learner, fit_t_learner, fit_x_learner,
 )
 from pyautocausal.pipelines.library.specifications import create_uplift_specification
-from pyautocausal.pipelines.library.synthdid.synthdid import synthdid_estimate
-from pyautocausal.pipelines.library.synthdid.vcov import bootstrap_se, jackknife_se, placebo_se
+from pyautocausal._backends.synthdid.synthdid import synthdid_estimate
+from pyautocausal._backends.synthdid.vcov import bootstrap_se, jackknife_se, placebo_se
 
 
 @pytest.mark.scientific

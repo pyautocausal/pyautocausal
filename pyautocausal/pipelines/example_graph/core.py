@@ -16,7 +16,7 @@ from pyautocausal.pipelines.library.conditions import (
     has_sufficient_never_treated_units, 
     has_single_treated_unit
 )
-from pyautocausal.data_cleaner_interface.autocleaner import AutoCleaner
+from pyautocausal.data import AutoCleaner
 from pyautocausal.persistence.parameter_mapper import make_transformable
 
 

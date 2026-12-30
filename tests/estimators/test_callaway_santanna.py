@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 from pyautocausal.pipelines.library import estimators as fit
-from pyautocausal.pipelines.library.csdid.att_gt import ATTgt
+from pyautocausal._backends.csdid.att_gt import ATTgt
 from pyautocausal.pipelines.library.specifications import create_staggered_did_specification
 
 
@@ -163,7 +163,7 @@ def test_cs_bootstrap_is_seeded_for_fit_and_every_aggregation(wrapper):
 
 @pytest.mark.parametrize('parallel', [False, True])
 def test_multiplier_bootstrap_local_stream_is_reproducible(parallel):
-    from pyautocausal.pipelines.library.csdid.utils.mboot import run_multiplier_bootstrap
+    from pyautocausal._backends.csdid.utils.mboot import run_multiplier_bootstrap
 
     influences = np.random.default_rng(83).normal(size=(2501, 2))
     before = np.random.get_state()

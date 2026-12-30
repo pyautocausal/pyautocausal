@@ -12,14 +12,14 @@ from pyautocausal.pipelines.library.specifications import (
     create_staggered_did_specification, create_synthdid_specification,
     create_uplift_specification,
 )
-from pyautocausal.pipelines.library.synthdid.utils import panel_matrices
-from pyautocausal.pipelines.library.synthdid.synthdid import (
+from pyautocausal._backends.synthdid.utils import panel_matrices
+from pyautocausal._backends.synthdid.synthdid import (
     synthdid_estimate, synthdid_effect_curve, did_estimate,
 )
-from pyautocausal.pipelines.library.synthdid.vcov import (
+from pyautocausal._backends.synthdid.vcov import (
     bootstrap_se, jackknife_se, placebo_se,
 )
-from pyautocausal.pipelines.library.synthdid.plot import plot_synthdid
+from pyautocausal._backends.synthdid.plot import plot_synthdid
 
 
 def panel(effect=9, n_treated=1):
@@ -164,7 +164,7 @@ def test_synthetic_inference_matches_r_reference_point_and_jackknife():
 
 def test_synthetic_resampling_keeps_actual_periods_and_uses_only_donors_for_placebos(monkeypatch):
     import importlib
-    module = importlib.import_module("pyautocausal.pipelines.library.synthdid.vcov")
+    module = importlib.import_module("pyautocausal._backends.synthdid.vcov")
     Y = np.arange(8 * 5).reshape(8, 5).astype(float)
     est = did_estimate(Y, 5, 3)
     calls = []
@@ -261,7 +261,7 @@ def test_parallel_estimators_do_not_overwrite_shared_specification_results():
 
 
 def test_synthetic_refits_match_official_r_resampling_reference():
-    from pyautocausal.pipelines.library.synthdid.vcov import _refit
+    from pyautocausal._backends.synthdid.vcov import _refit
     Y = np.random.default_rng(381).normal(size=(8, 7)) + np.arange(8)[:, None] + np.arange(7)[None, :]
     Y[5:, 4:] += 2
     est = synthdid_estimate(Y, 5, 4)

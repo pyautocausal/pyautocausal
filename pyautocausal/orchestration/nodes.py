@@ -221,7 +221,7 @@ class Node:
         """Attempt to recreate the original exception with node context added."""
         try:
             # Import DataValidationError here to avoid circular imports
-            from ..data_validation.validator_base import DataValidationError
+            from ..data.errors import DataValidationError
             
             # Special handling for DataValidationError
             if isinstance(original_exception, DataValidationError):

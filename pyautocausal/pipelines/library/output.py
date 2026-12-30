@@ -5,9 +5,82 @@ from sklearn.base import BaseEstimator
 from statsmodels.base.model import Results
 from statsmodels.base.wrapper import ResultsWrapper
 
+from pyautocausal.core.results import EstimationResult, InferenceStatus
 from pyautocausal.persistence.output_config import OutputConfig
 from pyautocausal.persistence.parameter_mapper import make_transformable
 from pyautocausal.pipelines.library.specifications import BaseSpec
+
+
+@make_transformable
+def format_estimation_summary(result: EstimationResult) -> str:
+    """Capability-driven text summary for any ``EstimationResult``.
+
+    Works uniformly for built-in and custom third-party estimators without
+    inspecting private backend model classes.
+    """
+    if not isinstance(result, EstimationResult):
+        raise TypeError("format_estimation_summary expects an EstimationResult")
+
+    lines = [
+        "=" * 60,
+        f"ESTIMATION RESULT: {result.method}",
+        "=" * 60,
+        f"Design: {result.spec.design}",
+        f"Outcome: {result.spec.schema.outcome} | Treatment: {', '.join(result.spec.schema.treatment_cols)}",
+        f"Sample size: {len(result.spec.data)}",
+    ]
+    if result.capabilities:
+        lines.append(f"Capabilities: {', '.join(sorted(result.capabilities))}")
+    lines.append("")
+
+    if result.primary_effect is not None:
+        eff = result.primary_effect
+        lines.append("PRIMARY EFFECT:")
+        lines.append("-" * 30)
+        lines.append(f"Estimand:  {eff.estimand}")
+        lines.append(f"Estimate:  {eff.estimate:.4f}")
+        if eff.inference_status != InferenceStatus.UNAVAILABLE and eff.se is not None:
+            lines.append(f"Std Error: {eff.se:.4f}")
+            if eff.ci_low is not None and eff.ci_high is not None:
+                pct = int(round(eff.ci_level * 100))
+                lines.append(f"{pct}% CI:    [{eff.ci_low:.4f}, {eff.ci_high:.4f}]")
+            if eff.p_value is not None:
+                lines.append(f"P-value:   {eff.p_value:.4f}")
+            if eff.inference_method:
+                lines.append(f"Inference: {eff.inference_method} ({eff.inference_status.value})")
+        else:
+            lines.append("Std Error: unavailable")
+            lines.append("CI:        unavailable")
+            reason = eff.notes or "Uncertainty estimation is unavailable for this estimator."
+            lines.append(f"Inference unavailable: {reason}")
+        lines.append("")
+
+    if result.effects:
+        lines.append("ADDITIONAL EFFECTS:")
+        lines.append("-" * 30)
+        df_eff = result.effects_frame(include_primary=False)
+        lines.append(df_eff.to_string(index=False))
+        lines.append("")
+
+    if result.cate is not None and result.has_capability("cate"):
+        lines.append("CONDITIONAL TREATMENT EFFECTS (CATE):")
+        lines.append("-" * 30)
+        lines.append(f"Count: {len(result.cate)}")
+        lines.append(f"Mean:  {float(result.cate.mean()):.4f}")
+        lines.append(f"Std:   {float(result.cate.std()):.4f}")
+        lines.append(f"Min:   {float(result.cate.min()):.4f}")
+        lines.append(f"Max:   {float(result.cate.max()):.4f}")
+        lines.append("")
+
+    if result.diagnostics:
+        lines.append("DIAGNOSTICS:")
+        lines.append("-" * 30)
+        for key, value in result.diagnostics.items():
+            lines.append(f"{key}: {value}")
+        lines.append("")
+
+    lines.append("=" * 60)
+    return "\n".join(lines)
 
 
 @make_transformable
@@ -75,10 +148,10 @@ def display_cs_results_notebook(output: Any) -> None:
 @make_transformable
 def write_hainmueller_summary(spec, output_config: Optional[OutputConfig] = None) -> str:
     """
-    Write a text summary of Hainmueeller Synthetic Control results.
+    Write a text summary of Hainmueller Synthetic Control results.
     
     Args:
-        spec: A specification object with fitted Hainmueeller model
+        spec: A specification object with fitted Hainmueller model
         output_config: Optional output configuration for saving
         
     Returns:
@@ -90,12 +163,12 @@ def write_hainmueller_summary(spec, output_config: Optional[OutputConfig] = None
     
     # Check if we have a SyntheticControlMethods Synth object
     if not hasattr(model, 'original_data'):
-        raise ValueError("Hainmueeller model must be a SyntheticControlMethods Synth object")
+        raise ValueError("Hainmueller model must be a SyntheticControlMethods Synth object")
     
     # Use SyntheticControlMethods results
     summary_lines = []
     summary_lines.append("=" * 60)
-    summary_lines.append("HAINMUEELLER SYNTHETIC CONTROL RESULTS")
+    summary_lines.append("HAINMUELLER SYNTHETIC CONTROL RESULTS")
     summary_lines.append("=" * 60)
     summary_lines.append("")
     
@@ -205,9 +278,14 @@ def write_uplift_summary(spec) -> str:
     summary_lines.append("")
     
     # Method information
-    if hasattr(spec, 'method_name'):
-        summary_lines.append(f"Method: {spec.method_name}")
-    summary_lines.append(f"Model Type: {type(spec.model).__name__ if hasattr(spec, 'model') else 'Unknown'}")
+    method_label = getattr(spec, 'model_type', None) or getattr(spec, 'method_name', None)
+    if method_label:
+        summary_lines.append(f"Method: {method_label}")
+    if hasattr(spec, 'model') and spec.model is not None:
+        if isinstance(spec.model, dict):
+            summary_lines.append(f"Sub-models: {', '.join(sorted(spec.model.keys()))}")
+        else:
+            summary_lines.append(f"Model Type: {type(spec.model).__name__}")
     summary_lines.append("")
     
     # ATE estimates

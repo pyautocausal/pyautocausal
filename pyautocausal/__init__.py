@@ -46,7 +46,7 @@ from .pipelines.example_graph import (
 from .orchestration.graph import ExecutableGraph
 
 # Data cleaning and validation
-from .data_cleaner_interface.autocleaner import AutoCleaner
+from .data import AutoCleaner, DataPrepPipeline, DataStep, DataValidationError
 
 # Core domain contracts and plugin registries
 from .core import (
@@ -101,6 +101,9 @@ __all__ = [
 
     # Data utilities
     "AutoCleaner",
+    "DataPrepPipeline",
+    "DataStep",
+    "DataValidationError",
 
     # Output utilities
     "ArtifactSink",
