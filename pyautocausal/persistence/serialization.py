@@ -1,6 +1,7 @@
 """Conversion to interoperable JSON (non-finite numbers are rejected)."""
 from typing import Any
 from datetime import date, datetime, timedelta
+from enum import Enum
 import json
 import math
 import numpy as np
@@ -42,6 +43,8 @@ def jsonify(obj: Any) -> Any:
         return jsonify(obj.item())
     if isinstance(obj, float) and not math.isfinite(obj):
         raise ValueError("Non-finite numbers cannot be saved as JSON; use None with an explicit reason")
+    if isinstance(obj, Enum):
+        return jsonify(obj.value)
     if obj is None or isinstance(obj, (str, bool, int, float)):
         return obj
     if isinstance(obj, dict):

@@ -1,4 +1,5 @@
 """Compact, machine-readable run diagnostics without serializing raw datasets."""
+from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
 import platform
 import math
@@ -7,6 +8,8 @@ import pandas as pd
 
 
 def _safe(value):
+    if isinstance(value, Enum):
+        return _safe(value.value)
     if isinstance(value, np.ndarray) and value.ndim == 0:
         # Scalar arrays cannot be iterated; normalize their contained value
         # through the same non-finite policy as ordinary diagnostic scalars.
@@ -55,57 +58,15 @@ def graph_execution_report(graph):
         if getattr(node, 'error', None):
             details['error'] = _safe(node.error)
         if getattr(node, 'decision_result', None) is not None:
-            details['decision_result'] = node.decision_result
+            details['decision_result'] = _safe(node.decision_result)
         if node.is_passed():
             details['reason'] = 'not selected by decision branching'
         if node.is_completed():
             value = node.get_result_value()
-            analysis = {key: _safe(getattr(value, key)) for key in fields if hasattr(value, key)}
-            data = value if isinstance(value, pd.DataFrame) else getattr(value, 'data', None)
-            if isinstance(data, pd.DataFrame):
-                analysis['rows'] = len(data)
-                analysis['columns'] = list(data.columns)
-                analysis['transformations'] = _safe(data.attrs)
-                unit_col = getattr(value, 'unit_col', 'id_unit')
-                if unit_col in data:
-                    analysis['units'] = int(data[unit_col].nunique())
-            model = getattr(value, 'model', value)
-            for field in ('estimate', 'inference', 'estimator'):
-                if getattr(model, field, None) is not None:
-                    analysis[field] = _safe(getattr(model, field))
-            if isinstance(model, dict):
-                for key in ('control_group', 'estimator', 'column_mapping',
-                            'random_state', 'bootstrap_iterations'):
-                    if key in model:
-                        analysis[key] = _safe(model[key])
-                overall = getattr(model.get('overall_effect'), 'atte', None)
-                if isinstance(overall, dict):
-                    analysis['overall_effect'] = {}
-                    for key in ('overall_att', 'overall_se', 'inference'):
-                        if key in overall:
-                            statistic = overall[key]
-                            if key != 'inference' and np.asarray(statistic).size == 1:
-                                statistic = np.asarray(statistic).item()
-                            analysis['overall_effect'][key] = _safe(statistic)
-                inference = {}
-                att_gt = model.get('att_gt_object')
-                if getattr(att_gt, 'inference', None) is not None:
-                    inference['group_time_effects'] = _safe(att_gt.inference)
-                for key in ('overall_effect', 'dynamic_effects', 'group_effects'):
-                    aggregation = getattr(model.get(key), 'atte', None)
-                    if isinstance(aggregation, dict) and 'inference' in aggregation:
-                        inference[key] = _safe(aggregation['inference'])
-                if inference:
-                    analysis['inference'] = inference
-                seeds = {name: _safe(getattr(fitted, 'random_state'))
-                         for name, fitted in model.items() if hasattr(fitted, 'random_state')}
-                if seeds:
-                    analysis['model_random_states'] = seeds
-            params = getattr(model, 'params', None)
-            if isinstance(params, pd.Series):
-                analysis['coefficients'] = _safe(params.to_dict())
-            if hasattr(model, 'nobs'):
-                analysis['estimation_rows'] = _safe(model.nobs)
+            if hasattr(value, 'to_provenance') and callable(value.to_provenance):
+                analysis = _safe(value.to_provenance())
+            else:
+                analysis = _legacy_analysis_provenance(value, fields)
             if analysis:
                 details['analysis'] = analysis
             if node.output_config:
@@ -113,3 +74,54 @@ def graph_execution_report(graph):
                                      'type': node.output_config.output_type.value}
         report['nodes'][node.name] = details
     return report
+
+
+def _legacy_analysis_provenance(value, fields):
+    """Fallback provenance extractor for objects not implementing ProvenanceProvider."""
+    analysis = {key: _safe(getattr(value, key)) for key in fields if hasattr(value, key)}
+    data = value if isinstance(value, pd.DataFrame) else getattr(value, 'data', None)
+    if isinstance(data, pd.DataFrame):
+        analysis['rows'] = len(data)
+        analysis['columns'] = list(data.columns)
+        analysis['transformations'] = _safe(data.attrs)
+        unit_col = getattr(value, 'unit_col', 'id_unit')
+        if unit_col in data:
+            analysis['units'] = int(data[unit_col].nunique())
+    model = getattr(value, 'model', value)
+    for field in ('estimate', 'inference', 'estimator'):
+        if getattr(model, field, None) is not None:
+            analysis[field] = _safe(getattr(model, field))
+    if isinstance(model, dict):
+        for key in ('control_group', 'estimator', 'column_mapping',
+                    'random_state', 'bootstrap_iterations'):
+            if key in model:
+                analysis[key] = _safe(model[key])
+        overall = getattr(model.get('overall_effect'), 'atte', None)
+        if isinstance(overall, dict):
+            analysis['overall_effect'] = {}
+            for key in ('overall_att', 'overall_se', 'inference'):
+                if key in overall:
+                    statistic = overall[key]
+                    if key != 'inference' and np.asarray(statistic).size == 1:
+                        statistic = np.asarray(statistic).item()
+                    analysis['overall_effect'][key] = _safe(statistic)
+        inference = {}
+        att_gt = model.get('att_gt_object')
+        if getattr(att_gt, 'inference', None) is not None:
+            inference['group_time_effects'] = _safe(att_gt.inference)
+        for key in ('overall_effect', 'dynamic_effects', 'group_effects'):
+            aggregation = getattr(model.get(key), 'atte', None)
+            if isinstance(aggregation, dict) and 'inference' in aggregation:
+                inference[key] = _safe(aggregation['inference'])
+        if inference:
+            analysis['inference'] = inference
+        seeds = {name: _safe(getattr(fitted, 'random_state'))
+                 for name, fitted in model.items() if hasattr(fitted, 'random_state')}
+        if seeds:
+            analysis['model_random_states'] = seeds
+    params = getattr(model, 'params', None)
+    if isinstance(params, pd.Series):
+        analysis['coefficients'] = _safe(params.to_dict())
+    if hasattr(model, 'nobs'):
+        analysis['estimation_rows'] = _safe(model.nobs)
+    return analysis

@@ -1,4 +1,5 @@
-from typing import Dict, List, Any, Optional, Tuple, Callable
+from typing import Dict, List, Any, Optional, Sequence, Tuple, Callable
+import logging
 import networkx as nx
 import nbformat
 from nbformat.v4 import new_notebook, new_code_cell, new_markdown_cell
@@ -14,6 +15,8 @@ from .notebook_runner import run_notebook_and_create_html, convert_notebook_to_h
 import importlib
 from ..persistence.parameter_mapper import TransformableFunction
 
+logger = logging.getLogger(__name__)
+
 
 class NotebookExporter:
     """
@@ -23,8 +26,14 @@ class NotebookExporter:
     sequence of notebook cells that can be executed sequentially.
     """
     
-    def __init__(self, graph: ExecutableGraph):
+    def __init__(
+        self,
+        graph: ExecutableGraph,
+        *,
+        portable_packages: Sequence[str] = ("pyautocausal",),
+    ):
         self.graph = graph
+        self.portable_packages = tuple(portable_packages)
         self.nb = new_notebook()
         self._var_names: Dict[str, str] = {}  # Maps node names to variable names
         # get module this is run from
@@ -77,7 +86,7 @@ class NotebookExporter:
             # If we can't resolve it, we can't get the source.
             # This might happen if the execution environment is different.
             # We'll log this but proceed without the target source.
-            print(f"Warning: Could not resolve target function '{path}': {e}") # Replace with logger
+            logger.warning("Could not resolve target function '%s': %s", path, e)
             return None, {}
 
         return target_func, info.get('arg_mapping', {})
@@ -280,11 +289,24 @@ class NotebookExporter:
         
         return source
     
+    def _is_portable_module(self, module: str) -> bool:
+        """Return True if ``module`` belongs to a configured portable package."""
+        if not module:
+            return False
+        return any(
+            module == pkg or module.startswith(f"{pkg}.")
+            for pkg in self.portable_packages
+        )
+
     def _portable_function_definition(self, func, node_name):
-        """Call package functions in their module to preserve helper dependencies."""
+        """Import functions from configured portable packages instead of inlining source."""
         module = getattr(func, '__module__', '')
         name = getattr(func, '__name__', '')
-        resolved = getattr(importlib.import_module(module), name, None) if module.startswith('pyautocausal.') else None
+        resolved = (
+            getattr(importlib.import_module(module), name, None)
+            if self._is_portable_module(module)
+            else None
+        )
         if isinstance(resolved, TransformableFunction):
             resolved = resolved.get_function()
         if resolved is func and name.isidentifier():
