@@ -28,6 +28,7 @@ from .base import Node as BaseNode
 from .hooks import ExecutionHook
 from .node_state import NodeState
 from .result import Result
+from .retry import RetryPolicy
 from .run_context import RunContext
 from .run_result import RunResult
 
@@ -215,7 +216,11 @@ class ExecutableGraph:
             node.output = Result()
             node.output_to_save = None
             node.execution_count = 0
+            node.retry_count = 0
+            node.result_released = False
             node.error = None
+            if hasattr(node, "_evict_forwarded"):
+                node._evict_forwarded = False
             if isinstance(node, InputNode):
                 node.input_set = False
                 node.action_function = lambda: None
@@ -237,7 +242,11 @@ class ExecutableGraph:
 
         for node in self.nodes():
             if isinstance(node, InputNode):
-                new_node = InputNode(name=node.name, input_dtype=node.input_dtype)
+                new_node = InputNode(
+                    name=node.name,
+                    input_dtype=node.input_dtype,
+                    retain_result=node.retain_result,
+                )
                 cloned.add_node_to_graph(new_node)
                 cloned._input_nodes[node.name] = new_node
             elif isinstance(node, DecisionNode):
@@ -245,6 +254,8 @@ class ExecutableGraph:
                     name=node.name,
                     condition=node.condition,
                     node_description=node.node_description,
+                    retry_policy=node.retry_policy,
+                    retain_result=node.retain_result,
                 )
                 cloned.add_node_to_graph(new_node)
             elif isinstance(node, RouterNode):
@@ -252,6 +263,8 @@ class ExecutableGraph:
                     name=node.name,
                     selector=node.selector,
                     node_description=node.node_description,
+                    retry_policy=node.retry_policy,
+                    retain_result=node.retain_result,
                 )
                 cloned.add_node_to_graph(new_node)
             else:
@@ -262,6 +275,8 @@ class ExecutableGraph:
                     save_node=node.save_node,
                     node_description=node.node_description,
                     display_function=node.display_function,
+                    retry_policy=node.retry_policy,
+                    retain_result=node.retain_result,
                 )
                 cloned.add_node_to_graph(new_node)
             node_mapping[node] = new_node
@@ -311,7 +326,7 @@ class ExecutableGraph:
 
         for node in self.nodes():
             node_states[node.name] = node.state
-            if node.is_completed():
+            if node.is_completed() and not getattr(node, "result_released", False):
                 outputs[node.name] = node.get_result_value()
             if node.error is not None:
                 errors[node.name] = dict(node.error)
@@ -336,8 +351,31 @@ class ExecutableGraph:
             _report_snapshot=report_snapshot,
         )
 
+    def _release_consumed_results(self) -> None:
+        """Evict in-memory outputs for completed nodes whose consumers have all settled."""
+        for node in self.nodes():
+            if not node.is_completed() or getattr(node, "result_released", False):
+                continue
+            retain = getattr(node, "retain_result", True)
+            evict_forwarded = getattr(node, "_evict_forwarded", False)
+            if retain and not evict_forwarded:
+                continue
+            if all(
+                succ.state.is_terminal()
+                or not self.edges[node, succ].get("traversable", True)
+                for succ in self.successors(node)
+            ):
+                if not retain:
+                    node.release_result()
+                else:
+                    node.output = Result()
+                    node.output_to_save = None
+                    node._evict_forwarded = False
+
     def execute_graph(self) -> "ExecutableGraph":
         """Execute ready nodes deterministically until every node is terminal."""
+        from .nodes import _BranchingNode
+
         if not self.is_dag():
             raise IncompleteExecutionError("Cannot execute a graph containing a cycle")
         self.validate_node_graph_consistency()
@@ -353,11 +391,33 @@ class ExecutableGraph:
             try:
                 for hook in self._hooks:
                     hook.on_node_start(self, ready)
-                ready.execute()
+
+                def _on_retry(attempt: int, retry_error: Exception, delay: float) -> None:
+                    for hook in self._hooks:
+                        hook_fn = getattr(hook, "on_node_retry", None)
+                        if hook_fn is not None:
+                            try:
+                                hook_fn(self, ready, attempt, retry_error, delay)
+                            except Exception:
+                                self.logger.exception("ExecutionHook.on_node_retry failed")
+
+                ready.execute(on_retry=_on_retry)
+                if isinstance(ready, _BranchingNode):
+                    ready._evict_forwarded = any(
+                        pred.is_completed()
+                        and self.edges[pred, ready].get("traversable", True)
+                        and (
+                            not getattr(pred, "retain_result", True)
+                            or getattr(pred, "_evict_forwarded", False)
+                        )
+                        for pred in self.predecessors(ready)
+                    )
                 execution_order.append(ready.name)
                 output_value = ready.get_result_value()
                 for hook in self._hooks:
                     hook.on_node_complete(self, ready, output_value)
+                output_value = None
+                self._release_consumed_results()
             except Exception as error:
                 if ready.is_completed():
                     ready.mark_failed()
@@ -467,6 +527,8 @@ class ExecutableGraph:
         save_node: bool = False,
         node_description: str | None = None,
         display_function: Optional[Callable] = None,
+        retry_policy: Optional[RetryPolicy] = None,
+        retain_result: bool = True,
     ) -> "ExecutableGraph":
         from .nodes import Node as NodeObject
 
@@ -477,6 +539,8 @@ class ExecutableGraph:
             save_node=save_node,
             display_function=display_function,
             node_description=node_description,
+            retry_policy=retry_policy,
+            retain_result=retain_result,
         )
         return self.add_node_with_predecessors(node, predecessors)
 
@@ -489,6 +553,8 @@ class ExecutableGraph:
         save_node: Any = _UNSET,
         node_description: Any = _UNSET,
         display_function: Any = _UNSET,
+        retry_policy: Any = _UNSET,
+        retain_result: Any = _UNSET,
     ) -> "ExecutableGraph":
         """Replace an existing Node's callable in-place while preserving all edges and branches."""
         from .nodes import DecisionNode, InputNode, RouterNode
@@ -502,6 +568,12 @@ class ExecutableGraph:
         if node.state != NodeState.PENDING:
             raise ValueError(
                 f"Cannot replace node '{name}' while in state {node.state.value}; call reset() first."
+            )
+
+        if retry_policy is not _UNSET and retry_policy is not None and not isinstance(retry_policy, RetryPolicy):
+            raise TypeError(
+                f"Node {name}: retry_policy must be a RetryPolicy or None, "
+                f"got {type(retry_policy).__name__}"
             )
 
         new_save = node.save_node if save_node is _UNSET else bool(save_node)
@@ -522,6 +594,10 @@ class ExecutableGraph:
             node.node_description = inspect.getdoc(getattr(action_function, "func", action_function))
         if display_function is not _UNSET:
             node.display_function = display_function
+        if retry_policy is not _UNSET:
+            node.retry_policy = retry_policy
+        if retain_result is not _UNSET:
+            node.retain_result = bool(retain_result)
         return self
 
     def add_node_to_graph(self, node: Any, **attr: Any) -> None:
@@ -544,10 +620,20 @@ class ExecutableGraph:
             return self.add_node_to_graph(node, **attr)
         raise ValueError(f"Node must be a Node or subclass, got {type(node)}")
 
-    def create_input_node(self, name: str, input_dtype: type = Any) -> "ExecutableGraph":
+    def create_input_node(
+        self,
+        name: str,
+        input_dtype: type = Any,
+        *,
+        retain_result: bool = True,
+    ) -> "ExecutableGraph":
         from .nodes import InputNode as InputNodeObject
 
-        input_node = InputNodeObject(name=name, input_dtype=input_dtype)
+        input_node = InputNodeObject(
+            name=name,
+            input_dtype=input_dtype,
+            retain_result=retain_result,
+        )
         self.add_node_to_graph(input_node)
         self._input_nodes[name] = input_node
         return self
@@ -637,16 +723,23 @@ class ExecutableGraph:
                     new_node = NodeObject(
                         name=new_name,
                         action_function=make_pass_function(node.input_dtype, targets[node].name),
+                        retain_result=node.retain_result,
                     )
                     self.add_node_to_graph(new_node)
                 else:
-                    self.create_input_node(new_name, node.input_dtype)
+                    self.create_input_node(
+                        new_name,
+                        node.input_dtype,
+                        retain_result=node.retain_result,
+                    )
                 node_mapping[node] = self.get(new_name)
             elif isinstance(node, DecisionNode):
                 new_node = DecisionNode(
                     name=new_name,
                     condition=node.condition,
                     node_description=node.node_description,
+                    retry_policy=node.retry_policy,
+                    retain_result=node.retain_result,
                 )
                 self.add_node_to_graph(new_node)
                 node_mapping[node] = new_node
@@ -655,6 +748,8 @@ class ExecutableGraph:
                     name=new_name,
                     selector=node.selector,
                     node_description=node.node_description,
+                    retry_policy=node.retry_policy,
+                    retain_result=node.retain_result,
                 )
                 self.add_node_to_graph(new_node)
                 node_mapping[node] = new_node
@@ -666,6 +761,8 @@ class ExecutableGraph:
                     save_node=node.save_node,
                     node_description=node.node_description,
                     display_function=node.display_function,
+                    retry_policy=node.retry_policy,
+                    retain_result=node.retain_result,
                 )
                 self.add_node_to_graph(new_node)
                 node_mapping[node] = new_node
@@ -937,6 +1034,8 @@ class ExecutableGraph:
         predecessors: Optional[Union[List[str], Dict[str, Union[str, List[str]]]]] = None,
         save_node: bool = False,
         node_description: Optional[str] = None,
+        retry_policy: Optional[RetryPolicy] = None,
+        retain_result: bool = True,
     ) -> "ExecutableGraph":
         from .nodes import DecisionNode
 
@@ -944,6 +1043,8 @@ class ExecutableGraph:
             name=name,
             condition=condition,
             node_description=node_description,
+            retry_policy=retry_policy,
+            retain_result=retain_result,
         )
         return self.add_node_with_predecessors(node, predecessors)
 
@@ -953,6 +1054,8 @@ class ExecutableGraph:
         selector: Callable[..., Hashable],
         predecessors: Optional[Union[List[str], Dict[str, Union[str, List[str]]]]] = None,
         node_description: Optional[str] = None,
+        retry_policy: Optional[RetryPolicy] = None,
+        retain_result: bool = True,
     ) -> "ExecutableGraph":
         from .nodes import RouterNode
 
@@ -960,6 +1063,8 @@ class ExecutableGraph:
             name=name,
             selector=selector,
             node_description=node_description,
+            retry_policy=retry_policy,
+            retain_result=retain_result,
         )
         return self.add_node_with_predecessors(node, predecessors)
 

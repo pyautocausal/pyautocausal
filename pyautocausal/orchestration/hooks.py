@@ -22,6 +22,15 @@ class ExecutionHook(Protocol):
         self, graph: "ExecutableGraph", node: "Node", output: Any
     ) -> None: ...
 
+    def on_node_retry(
+        self,
+        graph: "ExecutableGraph",
+        node: "Node",
+        attempt: int,
+        error: Exception,
+        delay: float,
+    ) -> None: ...
+
     def on_node_error(
         self, graph: "ExecutableGraph", node: "Node", error: Exception
     ) -> None: ...
@@ -46,6 +55,16 @@ class BaseExecutionHook:
 
     def on_node_complete(
         self, graph: "ExecutableGraph", node: "Node", output: Any
+    ) -> None:
+        return None
+
+    def on_node_retry(
+        self,
+        graph: "ExecutableGraph",
+        node: "Node",
+        attempt: int,
+        error: Exception,
+        delay: float,
     ) -> None:
         return None
 

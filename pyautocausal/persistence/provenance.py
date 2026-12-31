@@ -59,6 +59,8 @@ def graph_execution_report(graph):
               'treatment_time_col', 'relative_time_col', 'event_time_map')
     for node in graph.nodes:
         details = {'state': node.state.value, 'execution_count': node.execution_count}
+        if getattr(node, 'retry_count', 0):
+            details['retry_count'] = node.retry_count
         if getattr(node, 'error', None):
             details['error'] = _safe(node.error)
         if getattr(node, 'decision_result', None) is not None:
@@ -66,13 +68,16 @@ def graph_execution_report(graph):
         if node.is_passed():
             details['reason'] = 'not selected by decision branching'
         if node.is_completed():
-            value = node.get_result_value()
-            if hasattr(value, 'to_provenance') and callable(value.to_provenance):
-                analysis = _safe(value.to_provenance())
+            if getattr(node, 'result_released', False):
+                details['result_released'] = True
             else:
-                analysis = _legacy_analysis_provenance(value, fields)
-            if analysis:
-                details['analysis'] = analysis
+                value = node.get_result_value()
+                if hasattr(value, 'to_provenance') and callable(value.to_provenance):
+                    analysis = _safe(value.to_provenance())
+                else:
+                    analysis = _legacy_analysis_provenance(value, fields)
+                if analysis:
+                    details['analysis'] = analysis
             if node.output_config:
                 details['output'] = {'filename': node.output_config.output_filename or node.name,
                                      'type': node.output_config.output_type.value}
