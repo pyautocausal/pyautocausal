@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from pyautocausal.pipelines.example_graph import create_cross_sectional_graph, create_panel_graph
-from pyautocausal.pipelines.mock_data import generate_mock_data
+from tests.utils.mock_data import generate_mock_data
 from pyautocausal.data_validation.validator_base import DataValidationError
 
 

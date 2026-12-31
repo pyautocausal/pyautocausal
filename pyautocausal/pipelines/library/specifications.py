@@ -1,18 +1,11 @@
-import pandas as pd
-import statsmodels.api as sm
-import io
-from typing import Optional, Any, Dict, List, Union, Tuple
 from dataclasses import dataclass, field
-from pyautocausal.persistence.output_config import OutputType, OutputConfig
-from pyautocausal.persistence.parameter_mapper import make_transformable
-from sklearn.linear_model import LogisticRegression, Lasso
-from sklearn.preprocessing import StandardScaler
-from sklearn.neighbors import NearestNeighbors
-from sklearn.model_selection import KFold
-from pyautocausal.pipelines.library.synthdid.utils import panel_matrices
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
 import numpy as np
-import patsy
-from enum import Enum
+import pandas as pd
+
+from pyautocausal.persistence.parameter_mapper import make_transformable
+from pyautocausal.pipelines.library.synthdid.utils import panel_matrices
 
 @dataclass
 class BaseSpec:
@@ -183,7 +176,7 @@ def validate_and_prepare_data(
 def create_uplift_specification(
     data: pd.DataFrame,
     outcome_col: str = 'y',
-    treatment_cols: List[str] = ['treat'],
+    treatment_cols: Sequence[str] = ('treat',),
     unit_col: str = 'id_unit',
     control_cols: Optional[List[str]] = None,
     missing_strategy: str = 'drop_rows',
@@ -195,6 +188,7 @@ def create_uplift_specification(
     Uses validate_and_prepare_data to handle control column auto-detection
     and data validation, matching existing specification functions.
     """
+    treatment_cols = list(treatment_cols)
     # Validate and prepare data using existing utility
     data, control_cols = validate_and_prepare_data(
         data=data,
@@ -231,7 +225,7 @@ def create_uplift_specification(
 def create_cross_sectional_specification(
     data: pd.DataFrame, 
     outcome_col: str = 'y', 
-    treatment_cols: List[str] = ['treat'],
+    treatment_cols: Sequence[str] = ('treat',),
     control_cols: Optional[List[str]] = None,
     treatment_value: Any = None,
     missing_strategy: str = 'drop_rows',
@@ -254,7 +248,7 @@ def create_cross_sectional_specification(
     Returns:
         BaseSpec object with specification information
     """
-    # TODO:Use first treatment column for now (may extend to multiple in future)
+    treatment_cols = list(treatment_cols)
     treatment_col = _treatment_column(treatment_cols)
     
     # Validate and prepare data
@@ -312,7 +306,7 @@ def _generated_column_name(data, preferred):
 def create_did_specification(
     data: pd.DataFrame, 
     outcome_col: str = 'y', 
-    treatment_cols: List[str] = ['treat'],
+    treatment_cols: Sequence[str] = ('treat',),
     time_col: str = 't',
     unit_col: str = 'id_unit',
     post_col: Optional[str] = None,
@@ -327,9 +321,9 @@ def create_did_specification(
     Create a DiD specification.
     
     Args:
-        df: DataFrame with outcome, treatment, time, and unit identifiers
+        data: DataFrame with outcome, treatment, time, and unit identifiers
         outcome_col: Name of outcome column
-        treatment_col: Name of treatment column
+        treatment_cols: Sequence of treatment column names
         time_col: Name of time column
         unit_col: Name of unit identifier column
         post_col: Name of post-treatment indicator column
@@ -341,7 +335,7 @@ def create_did_specification(
     Returns:
         DiDSpec object with DiD specification information
     """
-    # TODO: Use first treatment column for now (may extend to multiple in future)
+    treatment_cols = list(treatment_cols)
     treatment_col = _treatment_column(treatment_cols)
     # Validate and prepare data
     data, control_cols = validate_and_prepare_data(
@@ -359,10 +353,11 @@ def create_did_specification(
     if post_col is None:
         post_col = _generated_column_name(data, 'post')
         if treatment_time_col is not None:
-            # Ensure never-treated units have 0 in treatment_time_col, not NaN
-            data[treatment_time_col] = data[treatment_time_col].fillna(0)
-            # Create post indicator based on treatment timing
-            data[post_col] = (data[time_col] >= data[treatment_time_col]).astype(int)
+            t_treat = data[treatment_time_col]
+            has_treatment_time = t_treat.notna()
+            if (t_treat == 0).any() and (data[time_col].min() > 0):
+                has_treatment_time = has_treatment_time & (t_treat > 0)
+            data[post_col] = (has_treatment_time & (data[time_col] >= t_treat)).astype(int)
         else:
             # Try to infer post periods for treated units
             treat_start = data[data[treatment_col] == 1][time_col].min()
@@ -390,8 +385,6 @@ def create_did_specification(
             formula_parts.extend(["+ " + " + ".join(control_cols)])
     
     formula = " ".join(formula_parts)
-    
-    print(formula)
 
     # Create and return specification
     return DiDSpec(
@@ -430,7 +423,7 @@ def _validate_adoption(data, unit_col, time_col, treatment_col):
 def create_event_study_specification(
     data: pd.DataFrame, 
     outcome_col: str = 'y', 
-    treatment_cols: List[str] = ['treat'],
+    treatment_cols: Sequence[str] = ('treat',),
     time_col: str = 't',
     unit_col: str = 'id_unit',
     reference_period: int = -1,
@@ -458,7 +451,7 @@ def create_event_study_specification(
     Returns:
         EventStudySpec object with event study specification information
     """
-    # Use first treatment column for now (may extend to multiple in future)
+    treatment_cols = list(treatment_cols)
     treatment_col = _treatment_column(treatment_cols)
     
     # Validate and prepare data
@@ -506,8 +499,6 @@ def create_event_study_specification(
         elif max_period is not None:
             data = data[(data[relative_time_column] == 0) | (data[relative_time_column] <= max_period)]
 
-    print(data[relative_time_column].value_counts())
-    
     # Create event time dummies manually to avoid issues with negative signs in column names
     # Get unique relative time values (excluding the reference period)
     unique_times = sorted([t for t in data[relative_time_column].dropna().unique() if t != reference_period])
@@ -542,8 +533,6 @@ def create_event_study_specification(
         formula_parts.append("+ " + " + ".join(control_cols))
     
     formula = " ".join(formula_parts)
-    
-    print(formula)
 
     # Create and return the EventStudySpec object
     return EventStudySpec(
@@ -565,7 +554,7 @@ def create_event_study_specification(
 def create_staggered_did_specification(
     data: pd.DataFrame, 
     outcome_col: str = 'y', 
-    treatment_cols: List[str] = ['treat'],
+    treatment_cols: Sequence[str] = ('treat',),
     time_col: str = 't',
     unit_col: str = 'id_unit',
     control_cols: Optional[List[str]] = None,
@@ -585,14 +574,13 @@ def create_staggered_did_specification(
         treatment_cols: List of treatment column names
         time_col: Name of time column
         unit_col: Name of unit identifier column
-        treatment_time_col: Name of treatment timing column
         control_cols: List of control variable columns
         pre_periods: Number of pre-treatment periods to include for testing parallel trends
         
     Returns:
         StaggeredDiDSpec object with specification information
     """
-    # Use first treatment column for now (may extend to multiple in future)
+    treatment_cols = list(treatment_cols)
     treatment_col = _treatment_column(treatment_cols)
     
     # Validate and prepare data
@@ -645,8 +633,6 @@ def create_staggered_did_specification(
 
     if control_cols:
         formula += f" + {' + '.join(control_cols)}"
-    
-    print(formula)
 
     # Create and return specification
     return StaggeredDiDSpec(
@@ -667,7 +653,7 @@ def create_staggered_did_specification(
 def create_synthdid_specification(
     data: pd.DataFrame, 
     outcome_col: str = 'y', 
-    treatment_cols: List[str] = ['treat'],
+    treatment_cols: Sequence[str] = ('treat',),
     time_col: str = 't',
     unit_col: str = 'id_unit',
     control_cols: Optional[List[str]] = None,
@@ -688,9 +674,7 @@ def create_synthdid_specification(
     Returns:
         SynthDIDSpec object with synthetic DiD specification information
     """
-    
-    
-    # Use first treatment column for now
+    treatment_cols = list(treatment_cols)
     treatment_col = _treatment_column(treatment_cols)
     
     # Validate and prepare data
@@ -760,46 +744,6 @@ def create_synthdid_specification(
         T0=T0,
         X=X
     )
-
-
-def spec_constructor(spec: Any) -> str:
-    """Convert any specification object to a constructor string representation.
-    
-    Args:
-        spec: Any specification object (DiDSpec, CrossSectionalSpec, etc.)
-        
-    Returns:
-        A string representation calling the constructor with appropriate arguments
-    """
-    # Get the class name for the constructor call
-    class_name = spec.__class__.__name__
-    class_module = spec.__class__.__module__
-    
-    # Gather attributes excluding DataFrame objects
-    attrs = []
-    for key, value in spec.__dict__.items():
-        if isinstance(value, pd.DataFrame):
-            # Just reference the data variable
-            attrs.append(f"    {key}=data_PLACEHOLDER")
-        elif isinstance(value, list) and value and all(isinstance(x, str) for x in value):
-            # Format list of strings more cleanly
-            items = ", ".join([repr(x) for x in value])
-            attrs.append(f"    {key}=[{items}]")
-        elif isinstance(value, str):
-            # Add quotes around string values
-            attrs.append(f'    {key}="{value}"')
-        elif value is None:
-            # Handle None values
-            attrs.append(f"    {key}=None")
-        else:
-            # For other types (booleans, numbers, etc.)
-            attrs.append(f"    {key}={value}")
-
-    # add import statement for the class
-    
-
-    # Return the constructor call as a string with proper indentation
-    return f"{class_name}(\n" + ",\n".join(attrs) + "\n)"
 
 
 

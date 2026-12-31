@@ -9,11 +9,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-
-from __future__ import absolute_import, division, print_function
+#
+# Modified by PyAutoCausal contributors (2025-2026):
+#   - Rescaled covariates in in_time_placebo consistently with in_space_placebo.
 
 import numpy as np
-import pandas as pd
 
 class ValidityTests(object):
     '''This class is responsible for validity tests for evaluating synthetic controls.'''
@@ -112,6 +112,13 @@ class ValidityTests(object):
             data.periods_all, periods_pre_treatment, data.covariates
         )
 
+        in_time_placebo_treated_covariates, in_time_placebo_control_covariates = (
+            self._rescale_covariate_variance(
+                in_time_placebo_treated_covariates,
+                in_time_placebo_control_covariates,
+                data.n_covariates,
+            )
+        )
         pairwise_difference = in_time_placebo_treated_covariates - in_time_placebo_control_covariates
 
         #in_time_placebo_treated_covariates = in_time_placebo_treated_covariates.reshape(1, data.n_covariates)

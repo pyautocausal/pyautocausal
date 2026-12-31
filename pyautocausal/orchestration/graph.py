@@ -1,20 +1,21 @@
-from typing import Set, Optional, Dict, Any, Callable, Union, List
-from .base import Node
-from .result import Result
-from .node_state import NodeState
-
-from ..persistence.output_handler import OutputHandler
-from pyautocausal.utils.logger import get_class_logger
-from pyautocausal.orchestration.run_context import RunContext
-from inspect import Parameter, Signature
-from ..persistence.local_output_handler import LocalOutputHandler
-from pathlib import Path
-from ..persistence.output_config import OutputConfig
-import networkx as nx
+import copy
 import inspect
 import logging
-import copy
-from networkx import DiGraph
+from inspect import Parameter, Signature
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Set, Union
+
+import networkx as nx
+
+from .base import Node
+from .node_state import NodeState
+from .result import Result
+from .run_context import RunContext
+from ..persistence.local_output_handler import LocalOutputHandler
+from ..persistence.output_config import OutputConfig
+from ..persistence.output_handler import OutputHandler
+
+logger = logging.getLogger(__name__)
 
 
 class IncompleteExecutionError(RuntimeError):
@@ -29,7 +30,7 @@ class ExecutableGraph(nx.DiGraph):
         separately using configure_runtime() before execution.
         """
         super().__init__()
-        self.logger = get_class_logger(self.__class__.__name__)
+        self.logger = logger
         self._input_nodes = {}
         self._nodes_by_name = {}  # New dictionary to track nodes by name
         
@@ -130,7 +131,6 @@ class ExecutableGraph(nx.DiGraph):
             node.state = NodeState.PENDING
             node.output = Result()
             node.output_to_save = None
-            node.predecessor_outputs = {}
             node.execution_count = 0
             node.error = None
             if isinstance(node, InputNode):
@@ -312,10 +312,9 @@ class ExecutableGraph(nx.DiGraph):
     def add_node(self, node, **attr):
         """Override to ensure nodes are added through add_node_to_graph."""
         if hasattr(node, '_set_graph_reference'):
-            # This is a BaseNode or subclass, so redirect to add_node_to_graph
             return self.add_node_to_graph(node, **attr)
         else:
-            raise ValueError(f"Node must be a BaseNode or subclass, got {type(node)}")
+            raise ValueError(f"Node must be a Node or subclass, got {type(node)}")
 
     def create_input_node(self, name: str, input_dtype: type = Any):
         """Add an input node to the graph."""
@@ -505,7 +504,8 @@ class ExecutableGraph(nx.DiGraph):
         output.append("\nConnections:")
         output.append("-" * 20)
         for u, v, data in sorted(self.edges(data=True), key=lambda x: (x[0].name, x[1].name)):
-            arg_name = f" as '{data.get('argument_name')}'" if data.get('argument_name') else ""
+            arg_names = data.get('argument_names')
+            arg_name = f" as {arg_names}" if arg_names else ""
             output.append(f"{u.name} -> {v.name}{arg_name}")
         
         # Input nodes section
@@ -636,7 +636,7 @@ class ExecutableGraph(nx.DiGraph):
             )
         return True
 
-    def can_wire_nodes(self, source: 'BaseNode', target: 'BaseNode') -> bool:
+    def can_wire_nodes(self, source: Node, target: Node) -> bool:
         """Tests if one node can be wired to another node.
         
         Args:
@@ -724,31 +724,6 @@ class ExecutableGraph(nx.DiGraph):
         attr.setdefault('traversable', True)
         super().add_edge(u, v, **attr)
 
-    def _is_node_ready_to_queue(self, node) -> bool:
-        """Check if a node is ready to be added to the execution queue.
-        
-        A node is ready when:
-        1. It is in PENDING state
-        2. All incoming edges are from completed/passed nodes and are traversable
-        
-        Args:
-            node: The node to check
-            
-        Returns:
-            True if the node is ready to be queued, False otherwise
-        """
-        if node.state != NodeState.PENDING:
-            return False
-        
-        # Check all incoming edges
-        for pred in self.predecessors(node):
-            edge = self.edges[pred, node]
-            # If any predecessor is not completed/passed or edge is not traversable, node is not ready
-            if not (pred.is_completed() or pred.is_passed()) or not edge.get('traversable', True):
-                return False
-        
-        return True
-
     def create_decision_node(
         self,
         name: str,
@@ -828,8 +803,7 @@ class ExecutableGraph(nx.DiGraph):
     def __setstate__(self, state):
         """Custom deserialization to restore object state."""
         self.__dict__.update(state)
-        # Restore logger
-        self.logger = get_class_logger(self.__class__.__name__)
+        self.logger = logger
         # Runtime configuration will be None and needs to be set via configure_runtime()
 
     # save/load removed; use to_yaml / from_yaml instead.

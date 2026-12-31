@@ -14,7 +14,7 @@ def test_explicit_no_controls_does_not_add_unused_numeric_variables():
     frame = pd.DataFrame({'y': [1., 3., 2., 4.], 'treat': [0, 1, 0, 1],
                           'unused_covariate': [0., 2., 1., 3.]})
     spec = create_cross_sectional_specification(frame, control_cols=[])
-    compute_balance_tests(spec)
+    spec = compute_balance_tests(spec)
     assert spec.balance_stats.empty
     assert 'covariate' in spec.balance_stats.columns
     assert spec.balance_diagnostics['control_cols'] == []

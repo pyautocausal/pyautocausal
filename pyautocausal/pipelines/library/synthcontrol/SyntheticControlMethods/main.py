@@ -9,12 +9,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-
-from __future__ import absolute_import, division, print_function
+#
+# Modified by PyAutoCausal contributors (2025-2026):
+#   - Fixed predictor variance rescaling axis and local RNG seeding.
+#   - Fixed mutable default argument exclude_columns and removed unused DiffSynth.
 
 import pandas as pd
 import numpy as np
-import copy
 
 from .optimize import Optimize
 from .plot import Plot
@@ -292,8 +293,10 @@ class Synth(DataProcessor, Optimize, Plot, Tables, ValidityTests):
     def __init__(self, dataset, 
                 outcome_var, id_var, time_var, 
                 treatment_period, treated_unit, 
-                n_optim=10, pen=0, exclude_columns=[], random_seed=0,
+                n_optim=10, pen=0, exclude_columns=None, random_seed=0,
                 **kwargs):
+        if exclude_columns is None:
+            exclude_columns = []
         '''
         data: 
           Type: Pandas dataframe. 
@@ -354,145 +357,3 @@ class Synth(DataProcessor, Optimize, Plot, Tables, ValidityTests):
         #Prepare weight_df with unit weights
         self.original_data.weight_df = self._get_weight_df(self.original_data)
         self.original_data.comparison_df = self._get_comparison_df(self.original_data)
-
-
-class DiffSynth(DataProcessor, Optimize, Plot, Tables, ValidityTests):
-    '''Class implementing the Differenced Synthetic Control Method'''
-
-    def __init__(self, dataset, 
-                outcome_var, id_var, time_var, 
-                treatment_period, treated_unit, 
-                n_optim=10, pen=0, 
-                exclude_columns=[], random_seed=0,
-                not_diff_cols=None,
-                **kwargs):
-        '''
-        data: 
-          Type: Pandas dataframe. 
-          A pandas dataframe containing the dataset. Each row should contain one observation for a unit at a time, 
-          including the outcome and covariates. Dataset should be ordered by unit then time.
-
-        outcome_var: 
-          Type: str. 
-          Name of outcome column in data, e.g. "gdp"
-
-        id_var: 
-          Type: str. 
-          Name of unit indicator column in data, e.g. "country"
-
-        time_var: 
-          Type: str. 
-          Name of time column in data, e.g. "year"
-
-        treatment_period: 
-          Type: int. 
-          Time of first observation after the treatment took place, i.e. first observation affected by the treatment effect.
-          E.g. 1990 for german reunification.
-
-        treated_unit: 
-          Type: str. 
-          Name of the unit that recieved treatment, e.g. "West Germany"
-          data["id_var"] == treated_unit
-
-        n_optim: 
-          Type: int. Default: 10. 
-          Number of different initialization values for which the optimization is run. 
-          Higher number means longer runtime, but a higher chance of a globally optimal solution.
-
-        not_diff_cols:
-            Type: list. Default: [].
-            List of column names to omit from pre-processing, e.g. compute the first difference for. 
-            Typically, columns should be included if the proportion of missing values is high.
-            This is because the first difference is only defined for two consecutive values.
-         
-        pen:
-         Type: float. Default: 0.
-         Penalization coefficient which determines the relative importance of minimizing the sum of the pairwise difference of each individual
-         control unit in the synthetic control and the treated unit, vis-a-vis the difference between the synthetic control and the treated unit.
-         Higher number means pairwise difference matters more.
-        '''
-        self.method = "DSC"
-
-        #Process original data - will be used in plotting and summary
-        original_checked_input = self._process_input_data(
-            dataset, outcome_var, id_var, time_var, treatment_period, treated_unit, pen, 
-            exclude_columns, random_seed, **kwargs
-        )
-        self.original_data = SynthBase(**original_checked_input)
-
-        #Process differenced data - will be used in inference and optimization
-        modified_dataset = self.difference_data(dataset, not_diff_cols)
-        modified_checked_input = self._process_input_data(
-            modified_dataset, outcome_var, id_var, time_var, treatment_period, treated_unit, pen, 
-            exclude_columns, random_seed, **kwargs
-        )
-        self.modified_data = SynthBase(**modified_checked_input)
-        self.modified_data.pairwise_difference = self.original_data.pairwise_difference 
-
-        #Get synthetic Control
-        self.optimize(self.modified_data.treated_outcome, self.modified_data.treated_covariates,
-                    self.modified_data.control_outcome, self.modified_data.control_covariates,
-                    self.modified_data.pairwise_difference,
-                    self.modified_data, False, pen, n_optim)
-        
-        #Compute rmspe_df for treated unit Synthetic Control
-        self._pre_post_rmspe_ratios(None, False)
-
-        #Prepare summary tables
-        self.original_data.weight_df = self._get_weight_df(self.original_data)
-        self.original_data.comparison_df = self._get_comparison_df(self.original_data)
-
-    def difference_data(self, dataset, not_diff_cols):
-        '''
-        Takes an appropriately formatted, unprocessed dataset
-        returns dataset with first-difference values (change from previous time period) 
-        computed unitwise for the outcome and all covariates
-        Ready to fit a Differenced Synthetic Control
-
-        Transformation method - First Differencing: 
-        
-        Additional processing:
-
-        1. Imputes missing values using linear interpolation. 
-           An important step because the first difference is undefined if two consecutive periods are not present.
-        '''
-        #Make deepcopy of original data as base
-        modified_dataset = copy.deepcopy(dataset)
-        data = self.original_data
-
-        #Binary flag for whether there are columns to ignore
-        ignore_all_cols = not_diff_cols == None
-
-        #Compute difference of outcome variable
-        modified_dataset[data.outcome_var] = modified_dataset.groupby(data.id)[data.outcome_var].apply(
-                                            lambda unit: unit.interpolate(method='linear', limit_direction="both")).diff()
-        
-        #For covariates
-        for col in data.covariates:
-            #Fill in missing values using unitwise linear interpolation
-            modified_dataset[col] = modified_dataset.groupby(data.id)[col].apply(
-                                    lambda unit: unit.interpolate(method='linear', limit_direction="both"))
-            
-            #Compute change from previous period
-            if not ignore_all_cols:
-                if col not in not_diff_cols:
-                    modified_dataset[col].diff()
-
-        #Drop first time period for every unit as the change from the previous period is undefined
-        modified_dataset.drop(modified_dataset.loc[modified_dataset[data.time]==modified_dataset[data.time].min()].index, inplace=True)
-        #Return resulting dataframe
-        return modified_dataset
-    
-    def demean_data(self):
-        '''
-        Takes an appropriately formatted, unprocessed dataset
-        returns dataset with demeaned values computed unitwise for the outcome and all covariates
-        Ready to fit a Differenced Synthetic Control
-
-        Transformation method - MeanSubtraction: 
-        Subtracting the mean of the corresponding variable and unit from every observation
-        '''
-        raise NotImplementedError
-        
-        mean_subtract_cols = self.dataset.groupby(self.id).apply(lambda x: x - np.mean(x)).drop(columns=[self.time], axis=1)
-        return pd.concat([data[["ID", "Time"]], mean_subtract_cols], axis=1)

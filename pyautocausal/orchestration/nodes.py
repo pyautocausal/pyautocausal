@@ -1,19 +1,23 @@
-import networkx as nx
-from typing import Callable, Any, Optional
-from .node_state import NodeState
-from .base import OutputConfig
-from .graph import ExecutableGraph
-from .result import Result
-from ..persistence.output_types import OutputType
-from ..persistence.output_config import OutputConfig
-from networkx import DiGraph
-from .result import Result
+from __future__ import annotations
+
 import inspect
-from ..persistence.type_inference import infer_output_type
-from ..persistence.serialization import prepare_output_for_saving
-from pyautocausal.utils.logger import get_class_logger
-import warnings
+import logging
 import types
+import warnings
+from typing import TYPE_CHECKING, Any, Callable, Optional
+
+import numpy as np
+
+from .node_state import NodeState
+from .result import Result
+from ..persistence.output_config import OutputConfig
+from ..persistence.serialization import prepare_output_for_saving
+from ..persistence.type_inference import infer_output_type
+
+if TYPE_CHECKING:
+    from .graph import ExecutableGraph
+
+logger = logging.getLogger(__name__)
 
 
 class NodeExecutionError(Exception):
@@ -38,53 +42,46 @@ def is_lambda(func):
     """
     return isinstance(func, types.LambdaType) and func.__name__ == "<lambda>"
 
-class BaseNode:
-    def __init__(self, name: str):
-        self.name = name
-        self.graph = None
-    
-    def __str__(self):
-        return f"BaseNode(name={self.name})"
-    
-    # Remove the set_graph method that adds the node to the graph
-    # Instead, we'll have a method that only sets the graph reference
-    def _set_graph_reference(self, graph: ExecutableGraph):
-        """Set the graph reference for this node. Should only be called by the graph."""
-        if self.graph is not None and self.graph != graph:
-            raise ValueError(f"Node {self.name} is already part of a different graph")
-        self.graph = graph
-    
-class Node(BaseNode):
+class Node:
     def __init__(
-            self, 
-            name: str, 
+            self,
+            name: str,
             action_function: Callable,
             output_config: Optional[OutputConfig] = None,
             save_node: bool = False,
             node_description: str | None = None,
             display_function: Optional[Callable] = None
         ):
-        super().__init__(name)
-        self.logger = get_class_logger(f"{self.__class__.__name__}_{name}")
-        
+        self.name = name
+        self.graph: Optional[ExecutableGraph] = None
+        self.logger = logger
+
         # Validate and setup output configuration
         return_annotation = self._get_return_annotation(action_function)
         self._validate_save_configuration(save_node, return_annotation, output_config)
         self.output_config = self._setup_output_config(save_node, return_annotation, output_config)
-        
+
         # Check if action_function is "static" (does not take self or cls as first argument)
         self.validate_action_function_static(name, action_function)
-        
+
         # Initialize node state and attributes
         self.state = NodeState.PENDING
         self.output = Result()
         self.output_to_save = None
-        self.predecessor_outputs = {}
         self.action_function = action_function
         self.execution_count = 0
         self.error = None
         self.node_description = node_description if node_description is not None else inspect.getdoc(getattr(action_function, "func", action_function))
         self.display_function = display_function
+
+    def __str__(self) -> str:
+        return f"{self.__class__.__name__}(name={self.name})"
+
+    def _set_graph_reference(self, graph: ExecutableGraph) -> None:
+        """Set the graph reference for this node. Should only be called by the graph."""
+        if self.graph is not None and self.graph != graph:
+            raise ValueError(f"Node {self.name} is already part of a different graph")
+        self.graph = graph
 
     def validate_action_function_static(self, name, action_function):
         sig = inspect.signature(action_function)
@@ -99,7 +96,7 @@ class Node(BaseNode):
         signature = inspect.signature(action_function)
         return signature.return_annotation
     
-    def __rshift__(self, other: 'BaseNode') -> tuple[BaseNode, BaseNode]:
+    def __rshift__(self, other: 'Node') -> tuple['Node', 'Node']:
         """Implements the >> operator for node wiring with type validation
         NB: This method is only part of the Node class because the >> syntax is cool.
         Args:
@@ -201,9 +198,15 @@ class Node(BaseNode):
             arguments.update(unused)
         context = getattr(self.graph, 'run_context', None)
         if context is not None:
+            context_values = getattr(context, '__dict__', {}).get('metadata')
             for name in parameters.keys() - arguments.keys():
-                if hasattr(context, name):
-                    arguments[name] = getattr(context, name)
+                if isinstance(context_values, dict):
+                    if name in context_values:
+                        arguments[name] = context_values[name]
+                elif hasattr(context, name):
+                    value = getattr(context, name)
+                    if not callable(value):
+                        arguments[name] = value
 
         missing_required = required - arguments.keys()
         if missing_required:
@@ -223,7 +226,11 @@ class Node(BaseNode):
             # Special handling for DataValidationError
             if isinstance(original_exception, DataValidationError):
                 enhanced_message = f"Error in node '{self.name}': {original_exception.args[0]}"
-                return DataValidationError(enhanced_message, original_exception.validation_result).with_traceback(original_exception.__traceback__)
+                recreated = DataValidationError(enhanced_message, original_exception.validation_result)
+                for attr in ('cleaning_metadata', 'cleaning_history'):
+                    if hasattr(original_exception, attr):
+                        setattr(recreated, attr, getattr(original_exception, attr))
+                return recreated.with_traceback(original_exception.__traceback__)
             
             # For other exceptions, try to recreate with single message parameter
             exception_type = type(original_exception)
@@ -265,14 +272,14 @@ class Node(BaseNode):
             enhanced_exception = self._try_recreate_exception_with_node_context(e)
             
             if enhanced_exception is not None:
-                raise enhanced_exception
+                raise enhanced_exception from e
             else:
                 # Fall back to generic wrapper that preserves all info
                 raise NodeExecutionError(
                     f"Error in node '{self.name}': {e}",
                     self.name,
                     e
-                ).with_traceback(e.__traceback__)
+                ).with_traceback(e.__traceback__) from e
 
     def mark_running(self):
         self.state = NodeState.RUNNING
@@ -430,12 +437,12 @@ class DecisionNode(Node):
             # Resolve arguments including run context
             arguments = self._resolve_function_arguments(self.condition, predecessor_outputs)
             condition_result = self.condition(**arguments)
-            if not isinstance(condition_result, bool):
+            if not isinstance(condition_result, (bool, np.bool_)):
                 raise ValueError(f"Condition for node {self.name} returned a non-boolean value: {condition_result}")
-            return condition_result
-        
+            return bool(condition_result)
+
         except Exception as e:
-            raise ValueError(f"Error evaluating condition for node {self.name}: {str(e)}")
+            raise ValueError(f"Error evaluating condition for node {self.name}: {e}") from e
     
     def _execute(self):
         """Execute the decision logic and control flow to downstream nodes"""

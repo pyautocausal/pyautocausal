@@ -81,35 +81,37 @@
 #'
 #'
 from pyautocausal.pipelines.library.csdid.aggte_fnc.compute_aggte import compute_aggte
-import inspect
 
-def aggte(MP, 
-          typec="group", 
-          balance_e=None, 
-          min_e=float('-inf'), 
-          max_e=float('inf'), 
-          na_rm=False,
-          bstrap=None, 
-          biters=None, 
-          cband=None, 
-          alp=None, 
-          clustervars=None,
-          rng=None):
-    call = inspect.currentframe().f_back.f_locals.copy()
 
-    return compute_aggte(MP=MP, 
-                  typec=typec, 
-                  balance_e=balance_e, 
-                  min_e=min_e, 
-                  max_e=max_e, 
-                  na_rm=na_rm,
-                  bstrap=bstrap, 
-                  biters=biters, 
-                  cband=cband, 
-                  alp=alp, 
-                  clustervars=clustervars, 
-                  call=call,
-                  rng=rng)
+def aggte(
+    MP,
+    typec="group",
+    balance_e=None,
+    min_e=float("-inf"),
+    max_e=float("inf"),
+    na_rm=False,
+    bstrap=None,
+    biters=None,
+    cband=None,
+    alp=None,
+    clustervars=None,
+    rng=None,
+):
+    return compute_aggte(
+        MP=MP,
+        typec=typec,
+        balance_e=balance_e,
+        min_e=min_e,
+        max_e=max_e,
+        na_rm=na_rm,
+        bstrap=bstrap,
+        biters=biters,
+        cband=cband,
+        alp=alp,
+        clustervars=clustervars,
+        call=None,
+        rng=rng,
+    )
 
  
 

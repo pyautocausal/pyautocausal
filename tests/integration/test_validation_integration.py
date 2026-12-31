@@ -2,7 +2,6 @@ import pandas as pd
 import pytest
 import numpy as np
 
-from pyautocausal.data_cleaning.cleaner import DataCleaner
 from pyautocausal.data_cleaning.operations.categorical_operations import ConvertToCategoricalOperation, EncodeMissingAsCategoryOperation
 from pyautocausal.data_cleaning.operations.missing_data_operations import DropMissingRowsOperation, FillMissingWithValueOperation
 from pyautocausal.data_cleaning.operations.duplicate_operations import DropDuplicateRowsOperation

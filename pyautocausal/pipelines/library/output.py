@@ -1,15 +1,13 @@
-from typing import Optional
+from typing import Any, Optional
 import io
-import statsmodels.api as sm
+from linearmodels.shared.base import _SummaryStr
+from sklearn.base import BaseEstimator
 from statsmodels.base.model import Results
 from statsmodels.base.wrapper import ResultsWrapper
-from sklearn.base import BaseEstimator
+
+from pyautocausal.persistence.output_config import OutputConfig
 from pyautocausal.persistence.parameter_mapper import make_transformable
-from pyautocausal.persistence.output_config import OutputConfig, OutputType
-from typing import Any
-import pandas as pd
 from pyautocausal.pipelines.library.specifications import BaseSpec
-from linearmodels.shared.base import _SummaryStr
 
 
 @make_transformable
@@ -59,10 +57,7 @@ def write_sklearn_summary(res: BaseEstimator) -> str:
     output.append(f"Model Type: {type(res).__name__}")
     output.append("\nModel Parameters:")
     output.append(str(res.get_params()))
-    
-    # Print for notebook display
-    print("\n".join(output))
-    
+
     return "\n".join(output)
 
 
@@ -133,15 +128,7 @@ def write_hainmueller_summary(spec, output_config: Optional[OutputConfig] = None
 
     # Join all lines
     summary_text = "\n".join(summary_lines)
-    
-    # Print for notebook display
-    print(summary_text)
-    
-    # Save to file if output config provided
-    if output_config:
-        # Implementation for saving would go here
-        pass
-    
+
     return summary_text
 
 
@@ -163,9 +150,7 @@ def write_balance_summary_table(spec) -> str:
     if balance_df.empty:
         reason = getattr(spec, 'balance_diagnostics', {}).get(
             'reason', 'No control covariates are available for balance assessment.')
-        summary = f"BALANCE TEST RESULTS\nCovariate balance unavailable. {reason}"
-        print(summary)
-        return summary
+        return f"BALANCE TEST RESULTS\nCovariate balance unavailable. {reason}"
     
     # Create formatted summary
     summary_lines = []
@@ -197,12 +182,7 @@ def write_balance_summary_table(spec) -> str:
     summary_lines.append("=" * 80)
     
     # Join all lines
-    summary_text = "\n".join(summary_lines)
-    
-    # Print for notebook display
-    print(summary_text)
-    
-    return summary_text
+    return "\n".join(summary_lines)
 
 
 @make_transformable
@@ -272,9 +252,4 @@ def write_uplift_summary(spec) -> str:
     summary_lines.append("=" * 60)
 
     # Join all lines
-    summary_text = "\n".join(summary_lines)
-    
-    # Print for notebook display
-    print(summary_text)
-    
-    return summary_text
+    return "\n".join(summary_lines)

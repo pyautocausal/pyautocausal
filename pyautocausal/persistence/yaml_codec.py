@@ -24,7 +24,17 @@ from pyautocausal.orchestration.graph import ExecutableGraph  # noqa: I001  (loc
 from pyautocausal.orchestration.nodes import Node, InputNode, DecisionNode  # noqa: E402  (after sys.path)
 from pyautocausal.persistence.output_config import OutputConfig
 from pyautocausal.persistence.output_types import OutputType
-from pyautocausal.persistence.parameter_mapper import TransformedFunctionWrapper
+from pyautocausal.persistence.parameter_mapper import (
+    TransformableFunction,
+    TransformedFunctionWrapper,
+)
+
+
+def _resolve_dotted(module: str, qualname: str) -> Any:
+    obj: Any = importlib.import_module(module)
+    for part in qualname.split("."):
+        obj = getattr(obj, part)
+    return obj
 
 # ---------------------------------------------------------------------------
 # Helper functions for (de)serialising callables
@@ -60,9 +70,13 @@ def _callable_to_spec(func: Callable) -> Dict[str, str]:
     # ------------------------------------------------------------------
     if module and qualname:
         try:
-            mod = importlib.import_module(module)
-            resolved = eval(qualname, mod.__dict__)  # noqa: S307 – controlled input
-            if resolved is func:
+            resolved = _resolve_dotted(module, qualname)
+            unwrapped = (
+                resolved.get_function()
+                if isinstance(resolved, TransformableFunction)
+                else resolved
+            )
+            if resolved is func or unwrapped is func:
                 return {"type": "dotted", "value": f"{module}:{qualname}"}
         except Exception:  # pragma: no cover – fallback path
             pass
@@ -83,8 +97,11 @@ def _callable_to_spec(func: Callable) -> Dict[str, str]:
         # exist on another machine / inside Docker.
         if os.path.isabs(code.co_filename):
             if module:
-                # Derive a portable path from the module name.
-                portable_filename = module.replace(".", os.sep) + ".py"
+                # Derive a portable path from the module name, preserving __init__.py for packages.
+                if os.path.basename(code.co_filename) == "__init__.py":
+                    portable_filename = os.path.join(module.replace(".", os.sep), "__init__.py")
+                else:
+                    portable_filename = module.replace(".", os.sep) + ".py"
             else:
                 # Best effort – just strip leading slashes to make it relative
                 portable_filename = os.path.basename(code.co_filename)
@@ -141,8 +158,10 @@ def _spec_to_callable(spec: Dict[str, str]) -> Callable:
     
     if spec_type == "dotted":
         module, qualname = spec["value"].split(":", 1)
-        mod = importlib.import_module(module)
-        return eval(qualname, mod.__dict__)  # noqa: S307 – controlled input
+        resolved = _resolve_dotted(module, qualname)
+        if isinstance(resolved, TransformableFunction):
+            return resolved.get_function()
+        return resolved
 
     elif spec_type == "transformed_wrapper":
         from .parameter_mapper import make_transformable  # local import to avoid cycle

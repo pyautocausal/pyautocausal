@@ -1,7 +1,5 @@
 from typing import Protocol, runtime_checkable, Optional
-import networkx as nx
 from ..persistence.output_config import OutputConfig
-
 
 
 @runtime_checkable
@@ -9,7 +7,7 @@ class Node(Protocol):
     """Protocol defining the interface for nodes in the executable graph"""
     name: str
     output: Optional[object]
-    output_config: OutputConfig
+    output_config: Optional[OutputConfig]
     
     def is_running(self) -> bool:
         """Returns True if the node is currently running"""

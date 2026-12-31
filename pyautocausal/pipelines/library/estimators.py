@@ -21,11 +21,10 @@ from pyautocausal.pipelines.library.specifications import (
     EventStudySpec,
     StaggeredDiDSpec,
     SynthDIDSpec,
+    UpliftSpec,
 )
-from pyautocausal.pipelines.library.base_estimator import format_statsmodels_result
 from pyautocausal.pipelines.library.csdid.att_gt import ATTgt
 from pyautocausal.pipelines.library.synthdid.vcov import synthdid_se
-from pyautocausal.pipelines.library.specifications import UpliftSpec
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import cross_val_predict, KFold
@@ -287,20 +286,6 @@ def fit_ols(spec: BaseSpec, weights: Optional[np.ndarray] = None) -> Results:
     spec.model = model
             
     return spec
-
-
-@make_transformable
-def format_regression_results(model_result: Results) -> str:
-    """
-    Format regression model results as a readable string.
-    
-    Args:
-        model_result: Statsmodels regression results object
-        
-    Returns:
-        Formatted string with model summary
-    """
-    return format_statsmodels_result(model_result)
 
 
 @make_transformable
@@ -740,9 +725,6 @@ def fit_panel_ols(spec: BaseSpec) -> BaseSpec:
     # Set the model field
     spec.model = result
 
-    # Print the model summary
-    print(result.summary)
-    
     return spec
 
 
@@ -780,9 +762,6 @@ def fit_did_panel(spec: BaseSpec) -> BaseSpec:
     
     # Set the model field
     spec.model = result
-
-    # Print the model summary
-    print(result.summary)
 
     return spec
 
@@ -833,9 +812,6 @@ def fit_random_effects(spec: BaseSpec) -> BaseSpec:
     # Set the model field
     spec.model = result
 
-    # Print the model summary
-    print(result.summary)
-    
     return spec
 
 
@@ -887,9 +863,6 @@ def fit_first_difference(spec: BaseSpec) -> BaseSpec:
     # Set the model field
     spec.model = result
 
-    # Print the model summary
-    print(result.summary)
-    
     return spec
 
 
@@ -937,9 +910,6 @@ def fit_between_estimator(spec: BaseSpec) -> BaseSpec:
     # Set the model field
     spec.model = result
 
-    # Print the model summary
-    print(result.summary)
-    
     return spec
 
 
@@ -1011,15 +981,6 @@ def fit_hainmueller_synth_estimator(spec: SynthDIDSpec) -> SynthDIDSpec:
         random_seed=42
     )
     
-    # Print results for notebook display
-    print(f"\nHainmueeller Synthetic Control Results:")
-    print(f"Weight DataFrame:")
-    print(sc.original_data.weight_df)
-    print(f"\nComparison DataFrame:")
-    print(sc.original_data.comparison_df.head())
-    if hasattr(sc.original_data, 'pen'):
-        print(f"\nPenalty parameter: {sc.original_data.pen}")
-    
     # Store the Synth object in spec
     spec.hainmueller_model = sc
     
@@ -1059,10 +1020,7 @@ def fit_hainmueller_placebo_test(
     }
 
     spec.hainmueller_model.in_space_placebo(n_placebo)
-
-    print(f"Placebo period: {placebo_period}")
     spec.hainmueller_model.in_time_placebo(placebo_period)
-
 
     return spec
     

@@ -10,7 +10,6 @@ from .base import (
     TransformationRecord
 )
 from .planner import DataCleaningPlanner
-from .cleaner import DataCleaner
 from .hints import (
     CleaningHint,
     UpdateColumnTypesHint,
@@ -30,7 +29,6 @@ __all__ = [
     'TransformationRecord',
     # Main components
     'DataCleaningPlanner',
-    'DataCleaner',
     # Hint classes
     'CleaningHint',
     'UpdateColumnTypesHint',
