@@ -48,8 +48,28 @@ from .orchestration.graph import ExecutableGraph
 # Data cleaning and validation
 from .data_cleaner_interface.autocleaner import AutoCleaner
 
+# Core domain contracts and plugin registries
+from .core import (
+    CausalSpec,
+    DatasetSchema,
+    Diagnostic,
+    ESTIMATOR_REGISTRY,
+    EffectEstimate,
+    EstimationResult,
+    Estimator,
+    InferenceStatus,
+    PIPELINE_REGISTRY,
+    PluginRegistry,
+    ProvenanceProvider,
+    SINK_REGISTRY,
+    TreatmentKind,
+    WEIGHTER_REGISTRY,
+    Weighter,
+)
+
 # Output and persistence utilities
 from .persistence.output_config import OutputConfig, OutputType
+from .persistence.sinks import ArtifactSink, CompositeSink, LocalFileSink, MemorySink
 from .persistence.local_output_handler import LocalOutputHandler
 
 __all__ = [
@@ -58,18 +78,39 @@ __all__ = [
     "create_cross_sectional_graph",
     "simple_graph",
     "export_outputs",
-    
+
+    # Core contracts & registries
+    "CausalSpec",
+    "DatasetSchema",
+    "Diagnostic",
+    "ESTIMATOR_REGISTRY",
+    "EffectEstimate",
+    "EstimationResult",
+    "Estimator",
+    "InferenceStatus",
+    "PIPELINE_REGISTRY",
+    "PluginRegistry",
+    "ProvenanceProvider",
+    "SINK_REGISTRY",
+    "TreatmentKind",
+    "WEIGHTER_REGISTRY",
+    "Weighter",
+
     # Core framework
-    "ExecutableGraph", 
-    
+    "ExecutableGraph",
+
     # Data utilities
     "AutoCleaner",
-    
+
     # Output utilities
-    "OutputConfig",
-    "OutputType", 
+    "ArtifactSink",
+    "CompositeSink",
+    "LocalFileSink",
     "LocalOutputHandler",
-    
+    "MemorySink",
+    "OutputConfig",
+    "OutputType",
+
     # Package metadata
     "__version__",
     "__author__",

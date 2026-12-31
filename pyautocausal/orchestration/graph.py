@@ -11,9 +11,8 @@ from .base import Node
 from .node_state import NodeState
 from .result import Result
 from .run_context import RunContext
-from ..persistence.local_output_handler import LocalOutputHandler
 from ..persistence.output_config import OutputConfig
-from ..persistence.output_handler import OutputHandler
+from ..persistence.sinks import ArtifactSink, LocalFileSink
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +40,11 @@ class ExecutableGraph(nx.DiGraph):
 
     def configure_runtime(
         self,
-        output_handler: Optional[OutputHandler] = None,
+        output_handler: Optional[ArtifactSink] = None,
         output_path: Optional[Union[Path, str]] = None,
-        run_context: Optional[RunContext] = None
+        run_context: Optional[RunContext] = None,
+        *,
+        sink: Optional[ArtifactSink] = None,
     ) -> 'ExecutableGraph':
         """Configure runtime settings for graph execution.
         
@@ -52,28 +53,31 @@ class ExecutableGraph(nx.DiGraph):
         persisted when the graph is serialized.
         
         Args:
-            output_handler: Custom output handler for saving node outputs
-            output_path: Path for default LocalOutputHandler (mutually exclusive with output_handler)
+            output_handler: Custom ArtifactSink for saving node outputs
+            output_path: Path for default LocalFileSink (mutually exclusive with output_handler/sink)
             run_context: Runtime context for execution
+            sink: Alias for output_handler (mutually exclusive with output_handler and output_path)
             
         Returns:
             self for method chaining
         """
-        if output_path is not None and output_handler is not None:
-            raise ValueError("Cannot provide both output_path and output_handler")
+        provided = sum(x is not None for x in (output_handler, output_path, sink))
+        if provided > 1:
+            raise ValueError("Provide at most one of output_handler, sink, or output_path")
 
         self.run_context = run_context or RunContext()
         self.save_node_outputs = False
+        chosen_sink = sink if sink is not None else output_handler
         
-        if output_handler is not None:
-            self.output_handler = output_handler
+        if chosen_sink is not None:
+            self.output_handler = chosen_sink
             self.save_node_outputs = True
         elif output_path is not None:
             if isinstance(output_path, str):
                 output_path = Path(output_path)
-            self.output_handler = LocalOutputHandler(output_path)
+            self.output_handler = LocalFileSink(output_path)
             self.save_node_outputs = True
-            self.logger.info(f"Local output handler created with path {output_path}")
+            self.logger.info(f"Local artifact sink created with path {output_path}")
         else:
             self.logger.warning("No output handler provided, node outputs will not be saved")
             
