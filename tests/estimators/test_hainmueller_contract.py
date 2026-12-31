@@ -85,7 +85,7 @@ def test_constant_and_zero_predictors_produce_finite_placebo_paths(constant_outc
 @pytest.mark.parametrize('placebo', ['in-space', 'in-time'])
 def test_placebo_retains_best_fit_instead_of_last_objective_evaluation(placebo):
     from types import SimpleNamespace
-    from pyautocausal.pipelines.library.synthcontrol.SyntheticControlMethods.optimize import Optimize
+    from pyautocausal._backends.synthcontrol.SyntheticControlMethods.optimize import Optimize
     optimizer = Optimize()
     optimizer.method = 'SC'
     data = SimpleNamespace()
@@ -104,7 +104,7 @@ def test_placebo_retains_best_fit_instead_of_last_objective_evaluation(placebo):
 @pytest.mark.parametrize('placebo', [False, 'in-space', 'in-time'])
 def test_solver_failure_reports_deliberate_error_without_reusing_old_weights(monkeypatch, placebo):
     from types import SimpleNamespace
-    from pyautocausal.pipelines.library.synthcontrol.SyntheticControlMethods.optimize import Optimize
+    from pyautocausal._backends.synthcontrol.SyntheticControlMethods.optimize import Optimize
     monkeypatch.setattr(Optimize, '_solve_weights', staticmethod(lambda *args, **kwargs: None))
     optimizer = Optimize()
     optimizer.method = 'SC'

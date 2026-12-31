@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 
 from pyautocausal.persistence.parameter_mapper import make_transformable
-from pyautocausal.pipelines.library.synthdid.utils import panel_matrices
+from pyautocausal._backends.synthdid.utils import panel_matrices
 
 @dataclass
 class BaseSpec:
@@ -33,6 +33,7 @@ class DiDSpec(BaseSpec):
     include_unit_fe: bool
     include_time_fe: bool
     model: Optional[Any] = None
+    interaction_col: Optional[str] = None
 
 @dataclass
 class EventStudySpec(BaseSpec):
@@ -337,6 +338,15 @@ def create_did_specification(
     """
     treatment_cols = list(treatment_cols)
     treatment_col = _treatment_column(treatment_cols)
+    required_cols = [time_col, unit_col]
+    excluded_cols = [time_col, unit_col]
+    if post_col is not None:
+        required_cols.append(post_col)
+        excluded_cols.append(post_col)
+    if treatment_time_col is not None:
+        if treatment_time_col not in data.columns:
+            raise ValueError(f"Treatment time column '{treatment_time_col}' not found in data")
+        excluded_cols.append(treatment_time_col)
     # Validate and prepare data
     data, control_cols = validate_and_prepare_data(
         data=data,
@@ -344,9 +354,9 @@ def create_did_specification(
         treatment_cols=treatment_cols,
         missing_strategy=missing_strategy,
         max_missing_fraction=max_missing_fraction,
-        required_columns=[time_col, unit_col],
+        required_columns=required_cols,
         control_cols=control_cols,
-        excluded_cols=[time_col, unit_col]
+        excluded_cols=excluded_cols,
     )
     
     # Create post-treatment indicator if not provided
@@ -397,7 +407,8 @@ def create_did_specification(
         include_time_fe=include_time_fe,
         control_cols=control_cols,
         data=data,
-        formula=formula
+        formula=formula,
+        interaction_col=interaction_col,
     )
 
 
@@ -493,11 +504,11 @@ def create_event_study_specification(
         # Keep rows that either have relative_time==0 (never treated) or are within the specified range
         if min_period is not None and max_period is not None:
             data = data[(data[relative_time_column] == 0) |
-                       ((data[relative_time_column] >= min_period) & (data[relative_time_column] <= max_period))]
+                       ((data[relative_time_column] >= min_period) & (data[relative_time_column] <= max_period))].copy()
         elif min_period is not None:
-            data = data[(data[relative_time_column] == 0) | (data[relative_time_column] >= min_period)]
+            data = data[(data[relative_time_column] == 0) | (data[relative_time_column] >= min_period)].copy()
         elif max_period is not None:
-            data = data[(data[relative_time_column] == 0) | (data[relative_time_column] <= max_period)]
+            data = data[(data[relative_time_column] == 0) | (data[relative_time_column] <= max_period)].copy()
 
     # Create event time dummies manually to avoid issues with negative signs in column names
     # Get unique relative time values (excluding the reference period)

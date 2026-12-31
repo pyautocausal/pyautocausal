@@ -2,7 +2,7 @@ import re
 import numpy as np
 import pandas as pd
 import pytest
-from pyautocausal.causal_methods.double_ml import double_ml_estimation
+from pyautocausal.estimators.dml import double_ml_estimation
 
 
 def sample(seed=410, n=500):

@@ -49,7 +49,7 @@ def test_public_panel_graph_saves_no_controls_diagnostic_plot(tmp_path):
 
 
 def test_synthetic_control_scales_predictors_across_units():
-    from pyautocausal.pipelines.library.synthcontrol.SyntheticControlMethods.main import DataProcessor
+    from pyautocausal._backends.synthcontrol.SyntheticControlMethods.main import DataProcessor
     treated = np.array([[2.], [7.]])
     controls = np.array([[1., 3.], [7., 7.]])
     scaled_treated, scaled_controls = DataProcessor()._rescale_covariate_variance(treated, controls, 2)
@@ -65,7 +65,7 @@ def test_synthetic_control_scales_predictors_across_units():
 
 def test_synthetic_control_objective_compares_matching_predictors():
     from types import SimpleNamespace
-    from pyautocausal.pipelines.library.synthcontrol.SyntheticControlMethods.optimize import Optimize
+    from pyautocausal._backends.synthcontrol.SyntheticControlMethods.optimize import Optimize
     optimizer = Optimize()
     optimizer.method = 'SC'
     treated = np.array([[.25], [125.]])
@@ -86,7 +86,7 @@ def test_synthetic_control_objective_compares_matching_predictors():
 def test_synthetic_control_annotations_use_scalars_and_draw(panel):
     from types import SimpleNamespace
     from matplotlib.text import Annotation
-    from pyautocausal.pipelines.library.synthcontrol.SyntheticControlMethods.plot import Plot
+    from pyautocausal._backends.synthcontrol.SyntheticControlMethods.plot import Plot
     plotter = Plot()
     plotter.original_data = SimpleNamespace(
         dataset=pd.DataFrame({'t': [1, 2, 3, 4]}), time='t', outcome_var='y',

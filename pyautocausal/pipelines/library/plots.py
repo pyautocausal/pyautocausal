@@ -10,12 +10,13 @@ import re
 import warnings
 import scipy.stats as stats
 
+from pyautocausal.core.results import EstimationResult, InferenceStatus
 from pyautocausal.pipelines.library.specifications import (
     BaseSpec, DiDSpec, StaggeredDiDSpec, EventStudySpec
 )
 from pyautocausal.persistence.parameter_mapper import make_transformable
 from pyautocausal.persistence.output_config import OutputConfig, OutputType
-from pyautocausal.pipelines.library.synthdid.plot import plot_synthdid
+from pyautocausal._backends.synthdid.plot import plot_synthdid
 
 
 from pyautocausal.pipelines.library.specifications import UpliftSpec
@@ -69,24 +70,31 @@ def _plot_uplift_curve_native(y_true, uplift_scores, treatment, ax=None, **kwarg
         'treatment': treatment
     })
     
-    # Sort by uplift score (descending) and create deciles
+    # Sort by uplift score (descending) and create deciles (or fewer bins if len(df) < 10)
     df = df.sort_values('uplift', ascending=False).reset_index(drop=True)
-    df['decile'] = pd.qcut(range(len(df)), 10, labels=False) + 1
-    
+    n_bins = min(10, len(df))
+    if n_bins == 0:
+        raise ValueError("Cannot plot uplift curve on an empty dataset")
+    df['decile'] = pd.qcut(range(len(df)), n_bins, labels=False) + 1
+
     # Calculate metrics by decile
     decile_results = []
 
-    for decile in range(1, 11):
+    for decile in range(1, n_bins + 1):
         decile_data = df[df['decile'] == decile]
 
         # Treatment and control groups within this decile
         treated = decile_data[decile_data['treatment'] == 1]
         control = decile_data[decile_data['treatment'] == 0]
 
-        # Calculate rates
-        treated_rate = treated['y'].mean() if len(treated) > 0 else 0
-        control_rate = control['y'].mean() if len(control) > 0 else 0
-        uplift = treated_rate - control_rate
+        # Calculate rates (NaN when an arm is absent rather than fabricating 0)
+        treated_rate = float(treated['y'].mean()) if len(treated) > 0 else float("nan")
+        control_rate = float(control['y'].mean()) if len(control) > 0 else float("nan")
+        uplift = (
+            treated_rate - control_rate
+            if np.isfinite(treated_rate) and np.isfinite(control_rate)
+            else float("nan")
+        )
 
         # Sample sizes
         n_treated = len(treated)
@@ -627,13 +635,28 @@ def callaway_santana_event_study_plot(
         raise ValueError("Dynamic effects object does not have aggregated results")
 
     atte_results = dynamic_effects.atte
-    event_times = atte_results['egt']
-    att_estimates = atte_results['att_egt']
-    se_estimates = atte_results['se_egt'][0]  # se_egt is usually a list with one element
+    event_times = np.asarray(atte_results['egt']).ravel()
+    att_estimates = np.asarray(atte_results['att_egt'], dtype=float).ravel()
+    se_estimates = np.asarray(atte_results['se_egt'], dtype=float).ravel()
+    raw_crit = atte_results.get('crit_val_egt')
+    crit_val = float(np.asarray(raw_crit).item()) if raw_crit is not None else 1.96
+    if not np.isfinite(crit_val) or crit_val <= 0:
+        crit_val = 1.96
 
     fig, ax = plt.subplots(figsize=figsize)
-    ax.errorbar(event_times, att_estimates, yerr=1.96 * np.array(se_estimates),
-                fmt='o', color='blue', capsize=5, capthick=2)
+    valid_mask = np.isfinite(se_estimates) & (se_estimates > 0)
+    if valid_mask.any():
+        ax.errorbar(
+            event_times[valid_mask],
+            att_estimates[valid_mask],
+            yerr=crit_val * se_estimates[valid_mask],
+            fmt='o',
+            color='blue',
+            capsize=5,
+            capthick=2,
+        )
+    if (~valid_mask).any():
+        ax.scatter(event_times[~valid_mask], att_estimates[~valid_mask], color='blue', marker='o')
     ax.axhline(y=0, color='gray', linestyle='--')
     ax.axvline(x=0, color='gray', linestyle='--', alpha=0.7)
     ax.set_xlabel('Event Time')
@@ -644,17 +667,17 @@ def callaway_santana_event_study_plot(
     if save_path:
         fig.savefig(save_path, dpi=300, bbox_inches='tight')
 
-    plt.tight_layout()
+    fig.tight_layout()
     return fig
 
 @make_transformable
 def hainmueller_synth_effect_plot(spec, save_path: Optional[str] = None, 
                           figsize: tuple = (12, 8), **kwargs) -> plt.Figure:
     """
-    Create a plot for Hainmueeller synthetic effect size.
+    Create a plot for Hainmueller synthetic effect size.
     
     Args:
-        spec: A SynthDIDSpec object with fitted Hainmueeller model
+        spec: A SynthDIDSpec object with fitted Hainmueller model
         output_config: Configuration for saving the plot
         figsize: Figure size as (width, height)
         **kwargs: Additional arguments for plot customization
@@ -680,10 +703,10 @@ def hainmueller_synth_effect_plot(spec, save_path: Optional[str] = None,
 def hainmueller_synth_validity_plot(spec, save_path: Optional[str] = None, 
                           figsize: tuple = (12, 8), **kwargs) -> plt.Figure:
     """
-    Create a plot for Hainmueeller synthetic control results with placebo tests.
+    Create a plot for Hainmueller synthetic control results with placebo tests.
     
     Args:
-        spec: A SynthDIDSpec object with fitted Hainmueeller model
+        spec: A SynthDIDSpec object with fitted Hainmueller model
         output_config: Configuration for saving the plot
         figsize: Figure size as (width, height)
         **kwargs: Additional arguments for plot customization
@@ -757,7 +780,7 @@ def plot_balance_coefficients(spec, **kwargs) -> plt.Figure:
     # Customize plot
     ax.set_yticks(y_positions)
     ax.set_yticklabels(variables)
-    ax.set_xlabel('Standardized Coefficient (95% CI)', fontsize=12)
+    ax.set_xlabel('Mean Difference (95% CI)', fontsize=12)
     ax.set_ylabel('Covariates', fontsize=12)
     ax.set_title('Balance Test Results', fontsize=14, fontweight='bold')
     
@@ -765,7 +788,7 @@ def plot_balance_coefficients(spec, **kwargs) -> plt.Figure:
     ax.grid(True, axis='x', alpha=0.3)
     
     # Adjust layout
-    plt.tight_layout()
+    fig.tight_layout()
     
     return fig
 
@@ -778,11 +801,6 @@ def _plot_uplift_curve_imbalanced(y_true, uplift_scores, treatment, ax=None, **k
     Uses cumulative gains and response rates instead of deciles when 
     treatment/control groups are severely imbalanced.
     """
-    if ax is None:
-        fig, ax = plt.subplots(figsize=(12, 8))
-    else:
-        fig = ax.figure
-    
     # Create analysis dataframe
     df = pd.DataFrame({
         'y': y_true,
@@ -798,44 +816,40 @@ def _plot_uplift_curve_imbalanced(y_true, uplift_scores, treatment, ax=None, **k
 
     # For severely imbalanced data, use cumulative approach instead of deciles
     if treatment_balance > 0.8 or treatment_balance < 0.2:
-        # Create percentile groups
-        n_groups = 10
-        group_size = len(df) // n_groups
+        n_groups = min(10, len(df))
+        chunks = [c for c in np.array_split(df, n_groups) if len(c) > 0]
 
         # Calculate cumulative and incremental metrics
         cumulative_results = []
-        for i in range(1, n_groups + 1):
-            # Take top i*10% of predictions
-            top_data = df.iloc[:i * group_size]
+        cum_end = 0
+        for i, incremental_data in enumerate(chunks, start=1):
+            cum_end += len(incremental_data)
+            top_data = df.iloc[:cum_end]
 
             # Calculate cumulative metrics
             treated = top_data[top_data['treatment'] == 1]
             control = top_data[top_data['treatment'] == 0]
 
-            treated_rate = treated['y'].mean() if len(treated) > 0 else 0
-            control_rate = control['y'].mean() if len(control) > 0 else 0
+            treated_rate = float(treated['y'].mean()) if len(treated) > 0 else 0.0
+            control_rate = float(control['y'].mean()) if len(control) > 0 else 0.0
             uplift = treated_rate - control_rate
-
-            # Calculate incremental lift for this decile only
-            if i == 1:
-                incremental_data = df.iloc[:group_size]
-            else:
-                incremental_data = df.iloc[(i-1)*group_size:i*group_size]
 
             inc_treated = incremental_data[incremental_data['treatment'] == 1]
             inc_control = incremental_data[incremental_data['treatment'] == 0]
-            inc_treated_rate = inc_treated['y'].mean() if len(inc_treated) > 0 else 0
-            inc_control_rate = inc_control['y'].mean() if len(inc_control) > 0 else 0
+            inc_treated_rate = float(inc_treated['y'].mean()) if len(inc_treated) > 0 else 0.0
+            inc_control_rate = float(inc_control['y'].mean()) if len(inc_control) > 0 else 0.0
             inc_uplift = inc_treated_rate - inc_control_rate
 
             cumulative_results.append({
-                'percentile': i * 10,
+                'percentile': i * (100.0 / len(chunks)),
                 'cumulative_uplift': uplift,
                 'incremental_uplift': inc_uplift,
                 'n_treated': len(treated),
                 'n_control': len(control),
                 'inc_n_treated': len(inc_treated),
                 'inc_n_control': len(inc_control),
+                'inc_treated_conversions': int(inc_treated['y'].sum()),
+                'inc_control_conversions': int(inc_control['y'].sum()),
                 'treated_rate': treated_rate,
                 'control_rate': control_rate,
                 'inc_treated_rate': inc_treated_rate,
@@ -892,8 +906,8 @@ def _plot_uplift_curve_imbalanced(y_true, uplift_scores, treatment, ax=None, **k
             
             # Get conversion info for this decile
             row = results_df.iloc[i]
-            treated_conversions = int(row['inc_n_treated'] * row['inc_treated_rate'])
-            control_conversions = int(row['inc_n_control'] * row['inc_control_rate'])
+            treated_conversions = int(row['inc_treated_conversions'])
+            control_conversions = int(row['inc_control_conversions'])
             has_conversions = treated_conversions > 0 or control_conversions > 0
             
             if abs(yi) > 1e-8:  # Non-zero uplift
@@ -912,8 +926,8 @@ def _plot_uplift_curve_imbalanced(y_true, uplift_scores, treatment, ax=None, **k
         
         # Add sample size info with conversion counts
         for i, row in results_df.iterrows():
-            treated_conversions = int(row['inc_n_treated'] * row['inc_treated_rate'])
-            control_conversions = int(row['inc_n_control'] * row['inc_control_rate'])
+            treated_conversions = int(row['inc_treated_conversions'])
+            control_conversions = int(row['inc_control_conversions'])
             
             ax2.text(row['percentile'], -y2_max * 1.0,
                     f'T:{row["inc_n_treated"]}/C:{row["inc_n_control"]}',
@@ -925,18 +939,16 @@ def _plot_uplift_curve_imbalanced(y_true, uplift_scores, treatment, ax=None, **k
                     ha='center', va='top', fontsize=6, alpha=0.6, style='italic')
         
         # Add data sparsity warning if applicable
-        total_conversions = sum(int(row['inc_n_treated'] * row['inc_treated_rate']) + 
-                              int(row['inc_n_control'] * row['inc_control_rate']) 
-                              for _, row in results_df.iterrows())
+        total_conversions = int(results_df['inc_treated_conversions'].sum() + results_df['inc_control_conversions'].sum())
         zero_deciles = sum(1 for _, row in results_df.iterrows() 
                           if abs(row['incremental_uplift']) < 1e-8)
         
         if zero_deciles >= 7:  # Most deciles have zero uplift
-            warning_text = f'⚠️ Extremely Sparse Data\n{total_conversions} total conversions\n{zero_deciles}/10 deciles have no conversions'
+            warning_text = f'⚠️ Extremely Sparse Data\n{total_conversions} total conversions\n{zero_deciles}/{len(results_df)} deciles have no conversions'
             ax2.text(0.02, 0.02, warning_text, transform=ax2.transAxes, fontsize=8,
                     va='bottom', ha='left', bbox=dict(boxstyle='round', facecolor='yellow', alpha=0.8))
         
-        plt.tight_layout()
+        fig.tight_layout()
         return fig, (ax1, ax2)
     
     else:
@@ -963,17 +975,18 @@ def uplift_curve_plot_adaptive(spec: UpliftSpec, **kwargs) -> plt.Figure:
 
     # Check for very low heterogeneity
     heterogeneity_level = np.std(uplift_scores)
+    model_title = (spec.model_type or "uplift").title()
 
     if treatment_prop > 0.8 or treatment_prop < 0.2:
         fig, axes = _plot_uplift_curve_imbalanced(y_true, uplift_scores, treatment, **kwargs)
         if isinstance(axes, tuple):
-            axes[0].set_title(f"Adaptive Uplift Analysis - {spec.model_type.title()}", fontsize=14, fontweight='bold')
+            axes[0].set_title(f"Adaptive Uplift Analysis - {model_title}", fontsize=14, fontweight='bold')
             # Add diagnostic text to the plot
             axes[1].text(0.02, 0.98, f"Heterogeneity: {heterogeneity_level:.6f}", 
                         transform=axes[1].transAxes, fontsize=9, va='top',
                         bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8))
         else:
-            axes.set_title(f"Adaptive Uplift Analysis - {spec.model_type.title()}", fontsize=14, fontweight='bold')
+            axes.set_title(f"Adaptive Uplift Analysis - {model_title}", fontsize=14, fontweight='bold')
     else:
         fig, ax = _plot_uplift_curve_native(y_true, uplift_scores, treatment, **kwargs)
         ax.set_title(f"Uplift Curve - {spec.model_type.title()}", fontsize=14, fontweight='bold')
@@ -982,4 +995,126 @@ def uplift_curve_plot_adaptive(spec: UpliftSpec, **kwargs) -> plt.Figure:
                transform=ax.transAxes, fontsize=9, va='bottom',
                bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8))
     
+    return fig
+
+
+@make_transformable
+def plot_estimation_result(
+    result: EstimationResult,
+    *,
+    figsize: tuple = (10, 6),
+    title: Optional[str] = None,
+) -> plt.Figure:
+    """Capability-driven visualization for any ``EstimationResult``.
+
+    Dispatches on ``result.capabilities`` rather than concrete estimator types:
+    - ``event_study`` with ``result.effects`` -> event-time point & CI plot
+    - ``cate`` with ``result.cate`` -> CATE distribution histogram
+    - ``synthetic_control`` with a SynthDID raw_model -> native synthdid trajectory plot
+    - fallback -> primary/multi-effect point & CI summary plot
+    """
+    if not isinstance(result, EstimationResult):
+        raise TypeError("plot_estimation_result expects an EstimationResult")
+
+    if result.has_capability("event_study") and result.effects:
+        fig, ax = plt.subplots(figsize=figsize)
+        labels = [e.label or str(i) for i, e in enumerate(result.effects)]
+        try:
+            xs = [float(lbl) for lbl in labels]
+        except ValueError:
+            xs = list(range(len(labels)))
+        ys = [e.estimate for e in result.effects]
+        valid = [
+            e.inference_status != InferenceStatus.UNAVAILABLE
+            and e.ci_low is not None
+            and e.ci_high is not None
+            for e in result.effects
+        ]
+        ax.plot(xs, ys, marker="o", linestyle="none", color="tab:blue", label="Estimate")
+        for x_val, eff, has_ci in zip(xs, result.effects, valid):
+            if has_ci and eff.ci_low is not None and eff.ci_high is not None:
+                ax.errorbar(
+                    [x_val],
+                    [eff.estimate],
+                    yerr=[[eff.estimate - eff.ci_low], [eff.ci_high - eff.estimate]],
+                    fmt="none",
+                    ecolor="tab:blue",
+                    capsize=4,
+                )
+        if not any(valid):
+            ax.text(
+                0.02,
+                0.96,
+                "Confidence intervals unavailable",
+                transform=ax.transAxes,
+                va="top",
+                fontsize=9,
+            )
+        ax.axhline(0, color="gray", linestyle="--")
+        ax.axvline(0, color="gray", linestyle=":", alpha=0.7)
+        ax.set_xlabel("Event Time")
+        ax.set_ylabel("Effect Estimate")
+        ax.set_title(title or f"Event Study — {result.method}")
+        ax.grid(True, alpha=0.3)
+        fig.tight_layout()
+        return fig
+
+    if result.has_capability("cate") and result.cate is not None:
+        fig, ax = plt.subplots(figsize=figsize)
+        values = result.cate.dropna().to_numpy(dtype=float)
+        ax.hist(values, bins=min(30, max(5, len(values) // 5)), color="tab:blue", alpha=0.75, edgecolor="white")
+        if result.primary_effect is not None and np.isfinite(result.primary_effect.estimate):
+            ax.axvline(
+                result.primary_effect.estimate,
+                color="tab:red",
+                linestyle="--",
+                linewidth=2,
+                label=f"Mean ({result.primary_effect.estimate:.4f})",
+            )
+            ax.legend()
+        ax.set_xlabel("Predicted CATE")
+        ax.set_ylabel("Count")
+        ax.set_title(title or f"CATE Distribution — {result.method}")
+        ax.grid(True, alpha=0.3)
+        fig.tight_layout()
+        return fig
+
+    if result.has_capability("synthetic_control") and result.raw_model is not None:
+        if hasattr(result.raw_model, "weights") and hasattr(result.raw_model, "setup"):
+            fig, _ax = plot_synthdid(result.raw_model)
+            return fig
+
+    # Generic effect summary plot
+    fig, ax = plt.subplots(figsize=figsize)
+    df = result.effects_frame()
+    if df.empty:
+        ax.set_axis_off()
+        ax.text(0.5, 0.5, f"No effect estimates available for {result.method}", ha="center", va="center")
+        fig.tight_layout()
+        return fig
+
+    y_pos = np.arange(len(df))
+    labels = [
+        f"{row['estimand']} ({row['label']})" if row.get("label") else str(row["estimand"])
+        for _, row in df.iterrows()
+    ]
+    ax.scatter(df["estimate"], y_pos, color="tab:blue", zorder=3)
+    for idx, row in df.iterrows():
+        lo, hi = row.get("ci_low"), row.get("ci_high")
+        if pd.notna(lo) and pd.notna(hi) and row.get("inference_status") != InferenceStatus.UNAVAILABLE.value:
+            ax.errorbar(
+                [row["estimate"]],
+                [idx],
+                xerr=[[row["estimate"] - lo], [hi - row["estimate"]]],
+                fmt="none",
+                ecolor="tab:blue",
+                capsize=4,
+            )
+    ax.axvline(0, color="gray", linestyle="--")
+    ax.set_yticks(y_pos)
+    ax.set_yticklabels(labels)
+    ax.set_xlabel("Effect Estimate")
+    ax.set_title(title or f"Treatment Effect Summary — {result.method}")
+    ax.grid(True, axis="x", alpha=0.3)
+    fig.tight_layout()
     return fig

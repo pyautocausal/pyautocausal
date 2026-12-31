@@ -7,7 +7,7 @@ import pytest
 
 from pyautocausal.pipelines.library import estimators as fit
 from pyautocausal.orchestration.graph import ExecutableGraph
-from pyautocausal.pipelines.library.csdid.utils.mboot import mboot
+from pyautocausal._backends.csdid.utils.mboot import mboot
 from pyautocausal.pipelines.library.plots import callaway_santanna_comprehensive_results
 from pyautocausal.pipelines.library.specifications import create_staggered_did_specification
 
@@ -39,7 +39,11 @@ def test_deterministic_effect_keeps_point_estimates_and_marks_inference_unavaila
     assert np.isnan(attgt.results['l_se']).all()
     assert np.isnan(attgt.results['u_se']).all()
     assert not np.asarray(attgt.results['sig']).any()
-    assert 'Inference unavailable' in capsys.readouterr().out
+    # Headless estimation must not pollute stdout; unavailable inference is reported structurally
+    assert capsys.readouterr().out == ''
+    assert model['overall_effect'].atte['inference']['status'] == 'unavailable'
+    from pyautocausal.pipelines.library.output import format_estimation_summary
+    assert 'Inference unavailable' in format_estimation_summary(fitted_spec.estimation_result)
 
     # The public run report must preserve the unavailable-inference contract
     # without leaking NaN values into JSON or losing the known point estimate.
@@ -98,7 +102,7 @@ def test_partial_degeneracy_retains_valid_dimensions_without_zero_width_bands():
 
 def test_zero_bootstrap_iqr_is_unavailable_instead_of_dividing_by_zero(monkeypatch):
     from importlib import import_module
-    module = import_module('pyautocausal.pipelines.library.csdid.utils.mboot')
+    module = import_module('pyautocausal._backends.csdid.utils.mboot')
     monkeypatch.setattr(module, 'run_multiplier_bootstrap',
                         lambda influences, biters, *args, **kwargs: np.ones((biters, 1)))
     result = mboot(np.ones((100, 1)), bootstrap_params(100), rng=42)

@@ -16,6 +16,8 @@ class InferenceStatus(str, Enum):
     """Explicit classification of statistical inference validity."""
 
     VALID = "valid"
+    ASYMPTOTIC = "asymptotic"
+    PARTIAL = "partial"
     EXPERIMENTAL = "experimental"
     UNAVAILABLE = "unavailable"
     DEGENERATE = "degenerate"
@@ -35,6 +37,8 @@ class EffectEstimate:
     ci_level: float = 0.95
     inference_status: InferenceStatus = InferenceStatus.VALID
     inference_method: Optional[str] = None
+    label: Optional[str] = None
+    notes: Optional[str] = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -57,6 +61,10 @@ class EffectEstimate:
             "inference_status": self.inference_status.value,
             "inference_method": self.inference_method,
         }
+        if self.label is not None:
+            payload["label"] = self.label
+        if self.notes is not None:
+            payload["notes"] = self.notes
         if self.metadata:
             payload["metadata"] = dict(self.metadata)
         return payload

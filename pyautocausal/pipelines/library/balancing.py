@@ -54,25 +54,23 @@ def compute_balance_tests(spec: Union[DiDSpec, 'StaggeredDiDSpec', 'EventStudySp
     treatment_col = spec.treatment_cols[0]
     
     for covariate in control_cols:
-        # Split by treatment status
-        treated_data = balance_data[balance_data[treatment_col] == 1][covariate]
-        control_data = balance_data[balance_data[treatment_col] == 0][covariate]
-        
-        # Basic statistics
-        treated_mean = treated_data.mean()
-        treated_std = treated_data.std()
-        treated_n = len(treated_data)
-        
-        control_mean = control_data.mean()
-        control_std = control_data.std()
-        control_n = len(control_data)
-        
-        # Difference and statistical test
+        # Split by treatment status (drop missing values cleanly)
+        treated_data = balance_data[balance_data[treatment_col] == 1][covariate].dropna()
+        control_data = balance_data[balance_data[treatment_col] == 0][covariate].dropna()
+
+        treated_n = int(treated_data.count())
+        control_n = int(control_data.count())
+        treated_mean = float(treated_data.mean()) if treated_n > 0 else np.nan
+        treated_std = float(treated_data.std()) if treated_n > 1 else np.nan
+        control_mean = float(control_data.mean()) if control_n > 0 else np.nan
+        control_std = float(control_data.std()) if control_n > 1 else np.nan
+
         diff = treated_mean - control_mean
-        t_stat, p_value = stats.ttest_ind(treated_data, control_data, equal_var=False)
-        
-        # Standard error for confidence intervals
-        se_diff = np.sqrt((treated_std**2 / treated_n) + (control_std**2 / control_n))
+        if treated_n > 1 and control_n > 1:
+            t_stat, p_value = stats.ttest_ind(treated_data, control_data, equal_var=False, nan_policy='omit')
+            se_diff = float(np.sqrt((treated_std**2 / treated_n) + (control_std**2 / control_n)))
+        else:
+            t_stat, p_value, se_diff = np.nan, np.nan, np.nan
         
         balance_stats.append({
             'covariate': covariate,
@@ -123,47 +121,41 @@ def _extract_balance_data(spec) -> pd.DataFrame:
 def _extract_pretreatment_data(data: pd.DataFrame, treatment_col: str, unit_col: str, time_col: str) -> pd.DataFrame:
     """
     Extract pre-treatment data for balancing tests.
-    
-    For each unit, finds the last period before treatment begins.
-    For never-treated units, uses the last available period.
-    
-    Args:
-        data: Full panel DataFrame
-        treatment_col: Treatment column name
-        unit_col: Unit identifier column
-        time_col: Time column name
-        
-    Returns:
-        DataFrame with one observation per unit from pre-treatment period
+
+    For each treated unit, selects its last period before treatment begins.
+    For never-treated units, matches the last period strictly before the earliest
+    treatment adoption period across the panel (avoiding post-treatment time-trend
+    confounding), falling back to the unit's earliest observed period if needed.
     """
+    treated_rows = data[data[treatment_col] == 1]
+    earliest_adoption = treated_rows[time_col].min() if len(treated_rows) > 0 else None
+
     balance_data = []
-    
+
     for unit in data[unit_col].unique():
         unit_data = data[data[unit_col] == unit].sort_values(time_col)
-        
-        # Find first treatment period for this unit
+
         treated_periods = unit_data[unit_data[treatment_col] == 1]
-        
+
         if len(treated_periods) > 0:
-            # Unit is treated at some point - get last pre-treatment period
             first_treatment_period = treated_periods[time_col].min()
             pre_treatment_data = unit_data[unit_data[time_col] < first_treatment_period]
-            
+
             if len(pre_treatment_data) > 0:
-                # Use the last pre-treatment period
                 last_pre_period = pre_treatment_data.iloc[-1:].copy()
-                # Set treatment to 1 to indicate this unit will be treated
                 last_pre_period[treatment_col] = 1
                 balance_data.append(last_pre_period)
         else:
-            # Never-treated unit - use last available period
-            last_period = unit_data.iloc[-1:].copy()
-            # Ensure treatment is 0 for never-treated units
-            last_period[treatment_col] = 0
-            balance_data.append(last_period)
-    
+            if earliest_adoption is not None:
+                pre_control = unit_data[unit_data[time_col] < earliest_adoption]
+                selected = pre_control.iloc[-1:].copy() if len(pre_control) > 0 else unit_data.iloc[:1].copy()
+            else:
+                selected = unit_data.iloc[-1:].copy()
+            selected[treatment_col] = 0
+            balance_data.append(selected)
+
     if not balance_data:
         raise ValueError("No pre-treatment data available for balance testing")
-    
+
     return pd.concat(balance_data, ignore_index=True)
 

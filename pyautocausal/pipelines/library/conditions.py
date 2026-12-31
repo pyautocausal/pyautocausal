@@ -14,7 +14,7 @@ def is_continuous(series: pd.Series) -> bool:
     Returns:
         bool: True if series contains values other than 0 and 1
     """
-    unique_values = series.unique()
+    unique_values = series.dropna().unique()
     return (
         len(unique_values) > 2 or 
         (len(unique_values) == 2 and not all(v in [0, 1] for v in unique_values))
@@ -23,30 +23,17 @@ def is_continuous(series: pd.Series) -> bool:
 
 def index_relative_time(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Helper function to calculate relative time to treatment
-    
-    Args:
-        df: DataFrame with 't', 'treat', and 'id_unit' columns
-        
-    Returns:
-        DataFrame with added 'relative_time' column
-        
-    Raises:
-        ValueError: If required columns are missing
+    Helper function to calculate relative time to treatment.
+
+    Never-treated units receive ``np.nan`` so they are not counted as pre-periods.
     """
     if not all(col in df.columns for col in ['t', 'treat', 'id_unit']):
         raise ValueError("DataFrame must contain 't', 'treat', and 'id_unit' columns")
-        
-    # Find first treatment period for each unit
-    treatment_starts = df[df['treat'] == 1].groupby('id_unit')['t'].min()
-    
-    # Create relative time column
+
+    treatment_starts = df.loc[df['treat'] == 1].groupby('id_unit')['t'].min()
     df = df.copy()
-    df['relative_time'] = df.apply(
-        lambda row: row['t'] - treatment_starts.get(row['id_unit'], np.inf)
-        if row['id_unit'] in treatment_starts.index else -np.inf,
-        axis=1
-    )
+    starts = df['id_unit'].map(treatment_starts)
+    df['relative_time'] = np.where(starts.notna(), df['t'] - starts, np.nan)
     return df
 
 
@@ -226,13 +213,15 @@ def has_sufficient_never_treated_units(df: pd.DataFrame, min_percentage: float =
         
     all_units = df['id_unit'].unique()
     total_units = len(all_units)
-    
+    if total_units == 0:
+        return False
+
     ever_treated_units = df[df['treat'] == 1]['id_unit'].unique()
     never_treated_units = set(all_units) - set(ever_treated_units)
-    
+
     never_treated_count = len(never_treated_units)
     never_treated_percentage = never_treated_count / total_units
-    
+
     return never_treated_percentage >= min_percentage
 
 @make_transformable
@@ -250,30 +239,37 @@ def has_covariate_imbalance(df: pd.DataFrame, threshold: float = 0.5, imbalance_
     """
     if 'treat' not in df.columns:
         raise ValueError("DataFrame must contain 'treat' column")
-            
+
     numeric_cols = df.select_dtypes(include=[np.number]).columns
-    covariates = [col for col in numeric_cols if col not in ['treat', 't', 'id_unit']]
-    
+    covariates = [col for col in numeric_cols if col not in ['treat', 'y', 't', 'id_unit']]
+
     if not covariates:
         return False
-    
+
     # Define treatment groups based on continuous or binary treatment
     if is_continuous(df['treat']):
         treated_mask = df['treat'] > threshold
     else:
         treated_mask = df['treat'] == 1
-        
+
     for col in covariates:
-        treated_mean = df[treated_mask][col].mean()
-        control_mean = df[~treated_mask][col].mean()
-        treated_var = df[treated_mask][col].var()
-        control_var = df[~treated_mask][col].var()
-        
-        std_diff = abs(treated_mean - control_mean) / np.sqrt((treated_var + control_var) / 2)
-        
+        treated_vals = df.loc[treated_mask, col].dropna()
+        control_vals = df.loc[~treated_mask, col].dropna()
+        if len(treated_vals) == 0 or len(control_vals) == 0:
+            continue
+        treated_mean = treated_vals.mean()
+        control_mean = control_vals.mean()
+        treated_var = treated_vals.var()
+        control_var = control_vals.var()
+        pooled_sd = np.sqrt((treated_var + control_var) / 2)
+        if not np.isfinite(pooled_sd) or pooled_sd == 0:
+            if treated_mean != control_mean:
+                return True
+            continue
+        std_diff = abs(treated_mean - control_mean) / pooled_sd
         if std_diff > imbalance_threshold:
             return True
-            
+
     return False
 
 
@@ -282,12 +278,14 @@ def has_binary_treatment_and_outcome(df: pd.DataFrame) -> bool:
     # Check for required columns
     if 'y' not in df.columns or 'treat' not in df.columns:
         return False
-    
+
     # Ensure no time column (cross-sectional only)
     if 't' in df.columns:
         return False
-    
-    # Verify binary
-    return df['y'].nunique() == 2 and df['treat'].nunique() == 2
+
+    # Verify strict 0/1 binary encoding
+    y_vals = set(df['y'].dropna().unique())
+    t_vals = set(df['treat'].dropna().unique())
+    return y_vals == {0, 1} and t_vals == {0, 1}
 
 
