@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 — Architecture refactor & extensibility baseline (unreleased)
+## 0.2.0 — 2026-12-31 architecture refactor & extensibility release
 
 ### Breaking changes
 

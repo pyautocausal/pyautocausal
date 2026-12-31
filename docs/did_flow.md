@@ -1,6 +1,6 @@
 # Panel routing and DiD design decisions
 
-This page describes the routing implemented by `create_panel_graph` in version 0.1.2. The graph chooses among available branches from observed data structure. It does not establish the causal assumptions needed to interpret an estimate.
+This page describes the routing implemented by `create_panel_graph` in version 0.2.0. The graph chooses among available branches from observed data structure. It does not establish the causal assumptions needed to interpret an estimate.
 
 Start with the [input contract](data-requirements.md), then choose the panel or cross-sectional builder explicitly. The public builders do not share an automatic top-level data-type selector.
 

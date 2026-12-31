@@ -2,13 +2,13 @@
 
 Python pipelines for fitting and reporting causal-inference models. PyAutoCausal provides data checks, graph execution, panel estimators and notebook exports. Choosing a statistical model does not establish its identifying assumptions: users must justify treatment assignment, covariate choice, parallel trends and the relevant comparison group.
 
-Python **3.10–3.14** is supported. The package remains alpha software. The [0.1.2 correctness release](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.1.2) repairs estimation, graph execution and saved results. Read the [correction notes](CHANGELOG.md) and rerun affected analyses from 0.1.0 or 0.1.1.
+Python **3.10–3.14** is supported. The package remains alpha software. Version **0.2.0** is the current release (building on the [0.1.2 correctness fixes](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.1.2)). Read the [changelog](CHANGELOG.md) before upgrading, and rerun affected analyses from 0.1.0 or 0.1.1.
 
 Start with the [getting-started guide](docs/getting-started.md), or use the [documentation index](docs/README.md) to find data contracts, method limitations and graph APIs.
 
 ## Installation
 
-Install the corrected **0.1.2 wheel from the GitHub release** in an environment using a supported Python version. PyPI publication is separate; the older PyPI versions do not contain these fixes.
+Install **0.2.0** from PyPI (or from the [GitHub release](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.2.0)) in an environment using Python 3.10–3.14:
 
 ```bash
 python -m venv .venv
@@ -19,16 +19,16 @@ source .venv/bin/activate
 Choose the installation that matches your workflow:
 
 ```bash
-python -m pip install 'pyautocausal @ https://github.com/pyautocausal/pyautocausal/releases/download/v0.1.2/pyautocausal-0.1.2-py3-none-any.whl'
+python -m pip install 'pyautocausal>=0.2.0'
 # Execute exported notebooks and produce HTML:
-python -m pip install 'pyautocausal[notebooks] @ https://github.com/pyautocausal/pyautocausal/releases/download/v0.1.2/pyautocausal-0.1.2-py3-none-any.whl'
+python -m pip install 'pyautocausal[notebooks]>=0.2.0'
 # Optional partially linear DoubleML model:
-python -m pip install 'pyautocausal[doubleml] @ https://github.com/pyautocausal/pyautocausal/releases/download/v0.1.2/pyautocausal-0.1.2-py3-none-any.whl'
+python -m pip install 'pyautocausal[doubleml]>=0.2.0'
 # Both optional features:
-python -m pip install 'pyautocausal[all] @ https://github.com/pyautocausal/pyautocausal/releases/download/v0.1.2/pyautocausal-0.1.2-py3-none-any.whl'
+python -m pip install 'pyautocausal[all]>=0.2.0'
 ```
 
-[Release notes and checksums](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.1.2) identify the corrected artifacts and source commit. The downloadable source archive is also installable with pip.
+Release artifacts and checksums are published on the [v0.2.0 GitHub release](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.2.0) as well as PyPI.
 
 The base package supports estimation, saving results, and headless report export (`export_outputs(..., headless=True)`). Generating and executing notebooks (`NotebookExporter` and default `export_outputs`) require `notebooks` or `all`. The `doubleml` extra is only needed for the separate DoubleML wrapper. For a source checkout and tests, see [Contributing](CONTRIBUTING.md).
 

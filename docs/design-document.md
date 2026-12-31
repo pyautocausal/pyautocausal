@@ -1,6 +1,6 @@
 # Architecture of the shipped causal pipelines
 
-This document describes version 0.1.2. The project combines a reusable graph executor with example causal-analysis graphs. Routing is based on data structure; causal identification remains a research-design decision.
+This document describes version 0.2.0. The project combines a reusable graph executor with example causal-analysis graphs. Routing is based on data structure; causal identification remains a research-design decision.
 
 ## Components and responsibilities
 
