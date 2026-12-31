@@ -5,11 +5,10 @@ import pandas as pd
 import pytest
 
 from pyautocausal.pipelines import create_cross_sectional_graph, create_panel_graph
-from tests.utils.mock_data import generate_mock_data
 from pyautocausal.data import DataValidationError
 
 
-def test_factory_missing_threshold_reaches_pipeline_nodes(tmp_path):
+def test_factory_missing_threshold_reaches_pipeline_nodes(tmp_path, generate_mock_data):
     data = generate_mock_data(n_units=80, n_periods=1, n_treated=40, staggered_treatment=False)
     data.loc[data.index[::5], "y"] = np.nan
     graph = create_cross_sectional_graph(tmp_path, max_missing_fraction=0.25)

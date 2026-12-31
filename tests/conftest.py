@@ -1,8 +1,27 @@
+import importlib.util
 from pathlib import Path
 import pandas as pd
 import pytest
 
 from pyautocausal.datasets import mpdta
+
+
+def _load_mock_data_generator():
+    module_path = Path(__file__).parent / "utils" / "mock_data.py"
+    spec = importlib.util.spec_from_file_location("_pyautocausal_test_mock_data", module_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.generate_mock_data
+
+
+_GENERATE_MOCK_DATA = _load_mock_data_generator()
+
+
+@pytest.fixture
+def generate_mock_data():
+    """Return the synthetic panel/cross-sectional test dataset generator."""
+    return _GENERATE_MOCK_DATA
 
 
 @pytest.fixture

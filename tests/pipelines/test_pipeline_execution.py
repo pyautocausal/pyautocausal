@@ -15,7 +15,6 @@ from pathlib import Path
 import os
 
 from pyautocausal.pipelines import create_cross_sectional_graph, create_panel_graph
-from tests.utils.mock_data import generate_mock_data
 
 
 def assert_execution_report(graph, output_path):
@@ -43,7 +42,7 @@ def assert_execution_report(graph, output_path):
 class TestExampleGraphExecution:
     """Test suite for actual execution of the refactored example graph."""
 
-    def test_cross_sectional_graph_execution(self):
+    def test_cross_sectional_graph_execution(self, generate_mock_data):
         """Test the cross-sectional graph with single period data."""
         with tempfile.TemporaryDirectory() as temp_dir:
             output_path = Path(temp_dir)
@@ -66,7 +65,7 @@ class TestExampleGraphExecution:
             
             print(f"✓ Cross-sectional graph executed successfully: {len(completed_nodes)} nodes completed")
 
-    def test_panel_graph_execution(self):
+    def test_panel_graph_execution(self, generate_mock_data):
         """Test the panel graph with multi-period data and no staggered treatment."""
         with tempfile.TemporaryDirectory() as temp_dir:
             output_path = Path(temp_dir)
@@ -150,7 +149,7 @@ class TestExampleGraphExecution:
             print(f"✓ Staggered treatment path in panel graph executed successfully: {len(completed_nodes)} nodes completed")
 
 
-    def test_synthetic_did_branch(self):
+    def test_synthetic_did_branch(self, generate_mock_data):
         """Test Synthetic DiD branch (multiple periods, single treated unit)."""
         with tempfile.TemporaryDirectory() as temp_dir:
             output_path = Path(temp_dir)
@@ -178,7 +177,7 @@ class TestExampleGraphExecution:
         assert (output_path / "plots" / "synthdid_plot.png").exists()
 
 
-    def test_node_states_in_cross_sectional_graph(self):
+    def test_node_states_in_cross_sectional_graph(self, generate_mock_data):
         """Test that node states are consistent in the cross-sectional graph."""
         with tempfile.TemporaryDirectory() as temp_dir:
             output_path = Path(temp_dir)
@@ -199,7 +198,7 @@ class TestExampleGraphExecution:
             
             print(f"✓ Cross-sectional graph node states consistent: {len(completed_nodes)} completed, {len(passed_nodes)} skipped.")
 
-    def test_standard_did_branch(self):
+    def test_standard_did_branch(self, generate_mock_data):
         """Test standard DiD branch (multiple periods, multiple treated units, insufficient post periods)."""
         with tempfile.TemporaryDirectory() as temp_dir:
             output_path = Path(temp_dir)
