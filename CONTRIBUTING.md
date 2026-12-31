@@ -1,6 +1,6 @@
 # Contributing
 
-Use Python 3.10–3.12 and Poetry **2.1.1**, matching CI. Clone the repository, create a feature branch, and select the Python interpreter you intend to test:
+Use Python 3.10–3.14 and Poetry **2.1.1**, matching CI. Clone the repository, create a feature branch, and select the Python interpreter you intend to test:
 
 ```bash
 git clone https://github.com/pyautocausal/pyautocausal.git

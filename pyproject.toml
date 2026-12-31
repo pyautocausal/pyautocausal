@@ -18,6 +18,8 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Mathematics",
     "Topic :: Scientific/Engineering :: Information Analysis",
     "Topic :: Office/Business :: Financial :: Investment",
@@ -25,22 +27,21 @@ classifiers = [
 packages = [{include = "pyautocausal"}]
 
 [tool.poetry.dependencies]
-python = ">=3.10, <3.13"
-networkx = "^3.4.2"
+python = ">=3.10, <3.15"
+networkx = ">=3.4.2"
 pandas = ">=1.1.2"
 matplotlib = ">=2.2.3"
-pyarrow = "^18.1.0"
-statsmodels = "^0.14.1"
-# DoubleML 0.10 uses force_all_finite, removed in scikit-learn 1.8.
-scikit-learn = ">=1.6.1,<1.8"
-linearmodels = "^6.1"
+pyarrow = ">=18.1.0"
+statsmodels = ">=0.14.1"
+scikit-learn = ">=1.6.1"
+linearmodels = ">=6.1"
 numpy = ">=1.17"
 scipy = ">=1.4.1"
-nbformat = {version = "^5.10.4", optional = true}
-nbconvert = {version = "^7.16.6", optional = true}
-nbclient = {version = "^0.10.2", optional = true}
-ipykernel = {version = "^6.30.0", optional = true}
-doubleml = {version = ">=0.10.1,<0.11", optional = true}
+nbformat = {version = ">=5.10.4", optional = true}
+nbconvert = {version = ">=7.16.6", optional = true}
+nbclient = {version = ">=0.10.2", optional = true}
+ipykernel = {version = ">=6.30.0", optional = true}
+doubleml = {version = ">=0.11.0", optional = true}
 
 [tool.poetry.extras]
 notebooks = ["nbformat", "nbconvert", "nbclient", "ipykernel"]

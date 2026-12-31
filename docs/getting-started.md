@@ -1,6 +1,6 @@
 # Getting started
 
-Use Python 3.10–3.12 and install PyAutoCausal with the commands in the [README](../README.md#installation). Choose the **`notebooks` extra** to generate and execute notebooks through HTML export. The base wheel supports estimation, artifact persistence, and headless report export (`export_outputs(..., headless=True)`).
+Use Python 3.10–3.14 and install PyAutoCausal with the commands in the [README](../README.md#installation). Choose the **`notebooks` extra** to generate and execute notebooks through HTML export. The base wheel supports estimation, artifact persistence, and headless report export (`export_outputs(..., headless=True)`).
 
 ## Verify a simple result
 
