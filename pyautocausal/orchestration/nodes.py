@@ -17,6 +17,7 @@ import numpy as np
 
 from .node_state import NodeState
 from .result import Result
+from .retry import RetryPolicy
 
 if TYPE_CHECKING:
     from .graph import ExecutableGraph
@@ -56,16 +57,26 @@ class Node:
         save_node: bool = False,
         node_description: str | None = None,
         display_function: Optional[Callable] = None,
+        retry_policy: Optional[RetryPolicy] = None,
+        retain_result: bool = True,
     ):
         self.name = name
         self.graph: Optional[ExecutableGraph] = None
         self.logger = logger
+
+        if retry_policy is not None and not isinstance(retry_policy, RetryPolicy):
+            raise TypeError(
+                f"Node {name}: retry_policy must be a RetryPolicy or None, "
+                f"got {type(retry_policy).__name__}"
+            )
 
         # Validate output configuration without coupling to persistence internals
         return_annotation = self._get_return_annotation(action_function)
         self._validate_save_configuration(save_node, return_annotation, output_config)
         self.save_node = save_node
         self.output_config = output_config
+        self.retry_policy = retry_policy
+        self.retain_result = bool(retain_result)
 
         # Ensure action_function is not an unbound instance/class method
         self.validate_action_function_static(name, action_function)
@@ -76,6 +87,8 @@ class Node:
         self.output_to_save: Any = None
         self.action_function = action_function
         self.execution_count = 0
+        self.retry_count = 0
+        self.result_released = False
         self.error: Optional[Dict[str, Any]] = None
         self.node_description = (
             node_description
@@ -252,28 +265,82 @@ class Node:
         except Exception:
             return None
 
-    def execute(self) -> None:
-        """Execute the node's action function."""
-        self.execution_count += 1
-        try:
-            self.mark_running()
-            self._execute()
-            self.mark_completed()
-        except Exception as e:
-            self.mark_failed()
-            self.error = {"type": type(e).__name__, "message": str(e)}
-            for key in ("cleaning_metadata", "cleaning_history"):
-                if hasattr(e, key):
-                    self.error[key] = getattr(e, key)
+    def _unwrap_retry_exception(self, error: Exception) -> Exception:
+        """Return the exception evaluated by RetryPolicy and passed to on_node_retry."""
+        return error
 
-            enhanced_exception = self._try_recreate_exception_with_node_context(e)
-            if enhanced_exception is not None:
-                raise enhanced_exception from e
-            raise NodeExecutionError(
-                f"Error in node '{self.name}': {e}",
-                self.name,
-                e,
-            ).with_traceback(e.__traceback__) from e
+    def execute(
+        self,
+        on_retry: Optional[Callable[[int, Exception, float], None]] = None,
+    ) -> None:
+        """Execute the node's action function, honoring any configured RetryPolicy."""
+        policy = self.retry_policy
+        attempt = 0
+        while True:
+            attempt += 1
+            self.execution_count += 1
+            self.error = None
+            self.result_released = False
+            try:
+                self.mark_running()
+                self._execute()
+                self.mark_completed()
+                return
+            except Exception as e:
+                should_retry = False
+                delay = 0.0
+                retry_error = self._unwrap_retry_exception(e)
+                if policy is not None:
+                    try:
+                        should_retry = policy.should_retry(retry_error, attempt)
+                        if should_retry:
+                            delay = policy.delay_for_attempt(attempt)
+                    except Exception as policy_err:
+                        self.mark_failed()
+                        self.error = {
+                            "type": type(policy_err).__name__,
+                            "message": str(policy_err),
+                            "phase": "retry_policy",
+                        }
+                        raise
+
+                if should_retry:
+                    self.retry_count += 1
+                    if on_retry is not None:
+                        on_retry(attempt, retry_error, delay)
+                    if delay > 0:
+                        try:
+                            policy.sleep_fn(delay)
+                        except BaseException as sleep_err:
+                            self.mark_failed()
+                            self.error = {
+                                "type": type(sleep_err).__name__,
+                                "message": str(sleep_err),
+                                "phase": "retry_sleep",
+                            }
+                            raise
+                    continue
+
+                self.mark_failed()
+                self.error = {"type": type(e).__name__, "message": str(e)}
+                for key in ("cleaning_metadata", "cleaning_history"):
+                    if hasattr(e, key):
+                        self.error[key] = getattr(e, key)
+
+                enhanced_exception = self._try_recreate_exception_with_node_context(e)
+                if enhanced_exception is not None:
+                    raise enhanced_exception from e
+                raise NodeExecutionError(
+                    f"Error in node '{self.name}': {e}",
+                    self.name,
+                    e,
+                ).with_traceback(e.__traceback__) from e
+
+    def release_result(self) -> None:
+        """Drop this node's in-memory output references once consumers have settled."""
+        self.output = Result()
+        self.output_to_save = None
+        self.result_released = True
 
     def mark_running(self) -> None:
         self.state = NodeState.RUNNING
@@ -322,7 +389,13 @@ class Node:
 class _BranchingNode(Node):
     """Shared base class for control-flow branching nodes (DecisionNode, RouterNode)."""
 
-    def __init__(self, name: str, node_description: str | None = None):
+    def __init__(
+        self,
+        name: str,
+        node_description: str | None = None,
+        retry_policy: Optional[RetryPolicy] = None,
+        retain_result: bool = True,
+    ):
         def passthrough_function(**kwargs):
             return dict(kwargs)
 
@@ -332,7 +405,16 @@ class _BranchingNode(Node):
             output_config=None,
             save_node=False,
             node_description=node_description,
+            retry_policy=retry_policy,
+            retain_result=retain_result,
         )
+        self._evict_forwarded = False
+
+    def _unwrap_retry_exception(self, error: Exception) -> Exception:
+        """Expose the raw condition/selector exception to RetryPolicy and on_node_retry."""
+        if isinstance(error, ValueError) and isinstance(error.__cause__, Exception):
+            return error.__cause__
+        return error
 
     def _is_node_unreachable(self, node: Node) -> bool:
         preds = list(self.graph.predecessors(node))
@@ -377,6 +459,8 @@ class DecisionNode(_BranchingNode):
         name: str,
         condition: Callable,
         node_description: str | None = None,
+        retry_policy: Optional[RetryPolicy] = None,
+        retain_result: bool = True,
     ):
         super().__init__(
             name=name,
@@ -385,6 +469,8 @@ class DecisionNode(_BranchingNode):
                 if node_description is not None
                 else inspect.getdoc(getattr(condition, "func", condition))
             ),
+            retry_policy=retry_policy,
+            retain_result=retain_result,
         )
         self.condition = condition
         if not callable(condition):
@@ -450,16 +536,16 @@ class DecisionNode(_BranchingNode):
                 self.condition, predecessor_outputs
             )
             condition_result = self.condition(**arguments)
-            if not isinstance(condition_result, (bool, np.bool_)):
-                raise ValueError(
-                    f"Condition for node {self.name} returned a non-boolean value: "
-                    f"{condition_result}"
-                )
-            return bool(condition_result)
         except Exception as e:
             raise ValueError(
                 f"Error evaluating condition for node {self.name}: {e}"
             ) from e
+        if not isinstance(condition_result, (bool, np.bool_)):
+            raise ValueError(
+                f"Condition for node {self.name} returned a non-boolean value: "
+                f"{condition_result}"
+            )
+        return bool(condition_result)
 
     def get_result_value(self) -> Any:
         """Return the boolean decision outcome for this DecisionNode."""
@@ -491,6 +577,8 @@ class RouterNode(_BranchingNode):
         name: str,
         selector: Callable[..., Hashable],
         node_description: str | None = None,
+        retry_policy: Optional[RetryPolicy] = None,
+        retain_result: bool = True,
     ):
         super().__init__(
             name=name,
@@ -499,6 +587,8 @@ class RouterNode(_BranchingNode):
                 if node_description is not None
                 else inspect.getdoc(getattr(selector, "func", selector))
             ),
+            retry_policy=retry_policy,
+            retain_result=retain_result,
         )
         if not callable(selector):
             raise ValueError(
@@ -586,9 +676,15 @@ class RouterNode(_BranchingNode):
 class InputNode(Node):
     """A node that accepts external input and passes it to its successors."""
 
-    def __init__(self, name: str, input_dtype: type = Any):
+    def __init__(
+        self,
+        name: str,
+        input_dtype: type = Any,
+        *,
+        retain_result: bool = True,
+    ):
         self.input_dtype = input_dtype
-        super().__init__(name, action_function=lambda: None)
+        super().__init__(name, action_function=lambda: None, retain_result=retain_result)
         self.input_set = False
 
     def set_input(self, value: Any) -> None:
@@ -603,6 +699,10 @@ class InputNode(Node):
 
         self.action_function = lambda: value
         self.input_set = True
+
+    def release_result(self) -> None:
+        super().release_result()
+        self.action_function = lambda: None
 
     def _execute(self) -> None:
         if not self.input_set:

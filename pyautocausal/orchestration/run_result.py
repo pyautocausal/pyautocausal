@@ -33,6 +33,10 @@ class RunResult:
             state = self.node_states.get(name)
             if state is None:
                 raise KeyError(f"No node named '{name}' in run result")
+            if state == NodeState.COMPLETED:
+                raise KeyError(
+                    f"Node '{name}' completed with retain_result=False; its output was released"
+                )
             raise KeyError(f"Node '{name}' did not complete (state={state.value})")
         return self.outputs[name]
 

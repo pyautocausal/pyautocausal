@@ -2,7 +2,7 @@
 
 Python pipelines for fitting and reporting causal-inference models. PyAutoCausal provides data checks, graph execution, panel estimators and notebook exports. Choosing a statistical model does not establish its identifying assumptions: users must justify treatment assignment, covariate choice, parallel trends and the relevant comparison group.
 
-Python **3.10–3.12** is supported. The package remains alpha software. The [0.1.2 correctness release](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.1.2) repairs estimation, graph execution and saved results. Read the [correction notes](CHANGELOG.md) and rerun affected analyses from 0.1.0 or 0.1.1.
+Python **3.10–3.14** is supported. The package remains alpha software. The [0.1.2 correctness release](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.1.2) repairs estimation, graph execution and saved results. Read the [correction notes](CHANGELOG.md) and rerun affected analyses from 0.1.0 or 0.1.1.
 
 Start with the [getting-started guide](docs/getting-started.md), or use the [documentation index](docs/README.md) to find data contracts, method limitations and graph APIs.
 
