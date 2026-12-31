@@ -89,16 +89,15 @@ def test_blocked_graph_raises_instead_of_returning_success():
         graph.execute_graph()
 
 
-def test_alternative_binding_survives_yaml(tmp_path):
+def test_alternative_binding_survives_clone():
     graph = _branch_graph()
-    path = graph.to_yaml(tmp_path / 'graph.yaml')
-    restored = ExecutableGraph.from_yaml(path)
-    restored.fit(value=-7)
-    assert restored.get('result').get_result_value() == 8
+    cloned = graph.clone()
+    cloned.fit(value=-7)
+    assert cloned.get('result').get_result_value() == 8
 
 
 @pytest.mark.parametrize('with_decision', [False, True])
-def test_nested_merges_compose_original_argument_names(tmp_path, with_decision):
+def test_nested_merges_compose_original_argument_names(with_decision):
     def add(x, z):
         return x + z
     inner = ExecutableGraph().create_input_node('x', int).create_node('z', lambda: 5)
@@ -112,9 +111,8 @@ def test_nested_merges_compose_original_argument_names(tmp_path, with_decision):
     middle.merge_with(inner, middle.get('seed') >> inner.get('x'))
     outer = ExecutableGraph().create_node('origin', lambda: 3).create_node('x_1', lambda: 99)
     outer.merge_with(middle, outer.get('origin') >> middle.get('seed'))
-    # Persist before execution to verify that the effective aliases survive.
-    restored = ExecutableGraph.from_yaml(outer.to_yaml(tmp_path / 'nested.yaml'))
-    for graph in [outer, restored]:
+    cloned = outer.clone()
+    for graph in [outer, cloned]:
         graph.execute_graph()
         assert graph.get('sum').get_result_value() == 8
 

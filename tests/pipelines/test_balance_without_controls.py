@@ -3,7 +3,7 @@ import pytest
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-from pyautocausal.pipelines.example_graph import create_panel_graph
+from pyautocausal.pipelines import create_panel_graph
 from pyautocausal.pipelines.library.balancing import compute_balance_tests
 from pyautocausal.pipelines.library.specifications import create_cross_sectional_specification
 from pyautocausal.pipelines.library.output import write_balance_summary_table

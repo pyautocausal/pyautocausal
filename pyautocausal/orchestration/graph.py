@@ -1,134 +1,213 @@
+"""DAG orchestration engine composing NetworkX without inheriting from nx.DiGraph."""
+
+from __future__ import annotations
+
 import copy
 import inspect
 import logging
+import warnings
 from inspect import Parameter, Signature
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Hashable,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Union,
+)
 
 import networkx as nx
 
-from .base import Node
+from .base import Node as BaseNode
+from .hooks import ExecutionHook
 from .node_state import NodeState
 from .result import Result
 from .run_context import RunContext
-from ..persistence.output_config import OutputConfig
-from ..persistence.sinks import ArtifactSink, LocalFileSink
+from .run_result import RunResult
+
+if TYPE_CHECKING:
+    from .nodes import DecisionNode, InputNode, Node, RouterNode
 
 logger = logging.getLogger(__name__)
+_UNSET = object()
 
 
 class IncompleteExecutionError(RuntimeError):
     """Execution stalled or encountered previously failed nodes."""
 
 
-class ExecutableGraph(nx.DiGraph):
-    def __init__(self):
-        """Initialize an empty ExecutableGraph with just the graph structure.
-        
-        Runtime configuration (output handlers, run context) should be set
-        separately using configure_runtime() before execution.
-        """
-        super().__init__()
+class ExecutableGraph:
+    """Directed acyclic execution graph composing an internal ``nx.DiGraph``.
+
+    Runtime concerns (artifact persistence, telemetry, run context) are injected
+    via :meth:`configure_runtime` and :class:`ExecutionHook` instances so the
+    graph blueprint stays decoupled from persistence backends.
+    """
+
+    def __init__(self) -> None:
+        self._graph: nx.DiGraph = nx.DiGraph()
         self.logger = logger
-        self._input_nodes = {}
-        self._nodes_by_name = {}  # New dictionary to track nodes by name
-        
-        # Runtime configuration - not serialized
-        self.run_context = None
-        self.output_handler = None
-        self.save_node_outputs = False
+        self._input_nodes: Dict[str, "InputNode"] = {}
+        self._nodes_by_name: Dict[str, "Node"] = {}
+
+        # Runtime configuration
+        self.run_context: Optional[RunContext] = None
+        self.output_handler: Optional[Any] = None
+        self.save_node_outputs: bool = False
+        self._hooks: List[ExecutionHook] = []
+        self._persistence_hook: Optional[ExecutionHook] = None
+        self.last_run: Optional[RunResult] = None
+
+    # ------------------------------------------------------------------
+    # Composed DiGraph read facade
+    # ------------------------------------------------------------------
+
+    @property
+    def networkx_graph(self) -> nx.DiGraph:
+        """Read-oriented access to the underlying NetworkX DiGraph."""
+        return self._graph
+
+    @property
+    def nodes(self):
+        return self._graph.nodes
+
+    @property
+    def edges(self):
+        return self._graph.edges
+
+    def predecessors(self, node: Any):
+        return self._graph.predecessors(node)
+
+    def successors(self, node: Any):
+        return self._graph.successors(node)
+
+    def __len__(self) -> int:
+        return len(self._graph)
+
+    def __contains__(self, node: Any) -> bool:
+        return node in self._graph
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._graph)
+
+    def is_dag(self) -> bool:
+        return nx.is_directed_acyclic_graph(self._graph)
+
+    def topological_order(self) -> List[Any]:
+        return list(nx.topological_sort(self._graph))
+
+    # ------------------------------------------------------------------
+    # Runtime & hook configuration
+    # ------------------------------------------------------------------
+
+    def add_hook(self, hook: ExecutionHook) -> "ExecutableGraph":
+        """Register an execution lifecycle hook."""
+        self._hooks.append(hook)
+        return self
 
     def configure_runtime(
         self,
-        output_handler: Optional[ArtifactSink] = None,
+        output_handler: Optional[Any] = None,
         output_path: Optional[Union[Path, str]] = None,
         run_context: Optional[RunContext] = None,
         *,
-        sink: Optional[ArtifactSink] = None,
-    ) -> 'ExecutableGraph':
-        """Configure runtime settings for graph execution.
-        
-        This method should be called before executing the graph to set up
-        output handling and execution context. These settings are not
-        persisted when the graph is serialized.
-        
-        Args:
-            output_handler: Custom ArtifactSink for saving node outputs
-            output_path: Path for default LocalFileSink (mutually exclusive with output_handler/sink)
-            run_context: Runtime context for execution
-            sink: Alias for output_handler (mutually exclusive with output_handler and output_path)
-            
-        Returns:
-            self for method chaining
-        """
+        sink: Optional[Any] = None,
+        hooks: Optional[Sequence[ExecutionHook]] = None,
+    ) -> "ExecutableGraph":
+        """Configure runtime settings and hooks for graph execution."""
         provided = sum(x is not None for x in (output_handler, output_path, sink))
         if provided > 1:
             raise ValueError("Provide at most one of output_handler, sink, or output_path")
 
         self.run_context = run_context or RunContext()
         self.save_node_outputs = False
+
+        # Detach any previously auto-attached persistence hook before reconfiguring
+        if self._persistence_hook is not None and self._persistence_hook in self._hooks:
+            self._hooks.remove(self._persistence_hook)
+            self._persistence_hook = None
+
         chosen_sink = sink if sink is not None else output_handler
-        
         if chosen_sink is not None:
             self.output_handler = chosen_sink
             self.save_node_outputs = True
         elif output_path is not None:
+            from ..persistence.sinks import LocalFileSink
+
             if isinstance(output_path, str):
                 output_path = Path(output_path)
             self.output_handler = LocalFileSink(output_path)
             self.save_node_outputs = True
             self.logger.info(f"Local artifact sink created with path {output_path}")
         else:
+            self.output_handler = None
             self.logger.warning("No output handler provided, node outputs will not be saved")
-            
+
+        if self.save_node_outputs and self.output_handler is not None:
+            from ..persistence.hooks import ArtifactPersistenceHook
+
+            self._persistence_hook = ArtifactPersistenceHook(self.output_handler)
+            self._hooks.append(self._persistence_hook)
+
+        if hooks:
+            for hook in hooks:
+                self.add_hook(hook)
+
         return self
 
     @property
-    def input_nodes(self) -> Dict[str, 'InputNode']:
-        """Get dictionary of input nodes"""
+    def input_nodes(self) -> Dict[str, "InputNode"]:
         return self._input_nodes
 
-    def get_ready_nodes(self) -> Set[Node]:
-        """Returns all nodes that are ready to be executed"""
-        return {node for node in self.nodes() 
-               if isinstance(node, Node) and self.is_node_ready(node)}
-    
-    def get_running_nodes(self) -> Set[Node]:
-        """Returns all nodes that are currently running"""
-        return {node for node in self.nodes() 
-               if isinstance(node, Node) and node.is_running()}
-    
+    def get_ready_nodes(self) -> Set[BaseNode]:
+        return {
+            node
+            for node in self.nodes()
+            if isinstance(node, BaseNode) and self.is_node_ready(node)
+        }
+
+    def get_running_nodes(self) -> Set[BaseNode]:
+        return {
+            node
+            for node in self.nodes()
+            if isinstance(node, BaseNode) and node.is_running()
+        }
+
     def is_execution_finished(self) -> bool:
-        """Returns True if all nodes in the graph are completed"""
         return self.get_incomplete_nodes() == set()
 
-    def get_incomplete_nodes(self) -> Set[Node]:
-        """Returns all nodes that haven't reached a terminal state yet"""
-        return {node for node in self.nodes() 
-                if isinstance(node, Node) and not node.state.is_terminal()}
-    
-    def save_node_output(self, node: Node):
-        """Save node output if configured to do so"""
-        from .nodes import InputNode  # Import here to avoid circular import
-        if self.save_node_outputs and self.output_handler is not None and not isinstance(node, InputNode): # Input nodes are not saved
-            if (
-                getattr(node, 'output_config', None) is not None
-                and node.output is not None
-            ):
-                output_filename = node.output_config.output_filename or node.name
-                if node.output_config.output_type is None:
-                    raise ValueError(f"Output type is not set for node {node.name}")
-                self.output_handler.save(output_filename, node.output_to_save, node.output_config.output_type)
-            else:
-                self.logger.warning(f"Node {node.name} output not saved because no output config was provided")
-            
-    def reset(self):
-        """Clear results and inputs before reusing a graph for a new analysis.
+    def get_incomplete_nodes(self) -> Set[BaseNode]:
+        return {
+            node
+            for node in self.nodes()
+            if isinstance(node, BaseNode) and not node.state.is_terminal()
+        }
 
-        Execution resumes pending nodes by default. Call reset explicitly to
-        rerun completed or failed nodes; runtime configuration is preserved.
-        """
-        from .nodes import InputNode, DecisionNode
+    def save_node_output(self, node: "Node") -> None:
+        """Manually save a node output via the configured persistence hook/sink."""
+        if self._persistence_hook is not None:
+            self._persistence_hook.on_node_complete(self, node, node.get_result_value())
+        elif self.save_node_outputs and self.output_handler is not None:
+            from ..persistence.hooks import ArtifactPersistenceHook
+
+            ArtifactPersistenceHook(self.output_handler, save_report=False).on_node_complete(
+                self, node, node.get_result_value()
+            )
+
+    # ------------------------------------------------------------------
+    # Execution & Blueprint / RunResult lifecycle
+    # ------------------------------------------------------------------
+
+    def reset(self) -> "ExecutableGraph":
+        """Clear results and inputs before reusing a graph in-place."""
+        from .nodes import DecisionNode, InputNode, RouterNode
+
         if self.get_running_nodes():
             raise RuntimeError("Cannot reset a graph while nodes are running")
         for node in self.nodes:
@@ -142,108 +221,238 @@ class ExecutableGraph(nx.DiGraph):
                 node.action_function = lambda: None
             if isinstance(node, DecisionNode):
                 node.decision_result = None
+            if isinstance(node, RouterNode):
+                node.route_result = None
         for _, _, edge in self.edges(data=True):
-            edge['traversable'] = True
+            edge["traversable"] = True
+        self.last_run = None
         return self
 
-    def execute_graph(self):
-        """Execute ready nodes deterministically until every node is terminal.
+    def clone(self) -> "ExecutableGraph":
+        """Return a fresh PENDING copy of this graph blueprint and runtime settings."""
+        from .nodes import DecisionNode, InputNode, Node as NodeObject, RouterNode
 
-        Decisions can skip entire paths, making joins ready without executing
-        their direct predecessors. Recompute readiness after each execution.
-        Completed nodes are not rerun. A stalled or failed run raises an error.
-        """
-        if not nx.is_directed_acyclic_graph(self):
+        cloned = ExecutableGraph()
+        node_mapping: Dict[Any, Any] = {}
+
+        for node in self.nodes():
+            if isinstance(node, InputNode):
+                new_node = InputNode(name=node.name, input_dtype=node.input_dtype)
+                cloned.add_node_to_graph(new_node)
+                cloned._input_nodes[node.name] = new_node
+            elif isinstance(node, DecisionNode):
+                new_node = DecisionNode(
+                    name=node.name,
+                    condition=node.condition,
+                    node_description=node.node_description,
+                )
+                cloned.add_node_to_graph(new_node)
+            elif isinstance(node, RouterNode):
+                new_node = RouterNode(
+                    name=node.name,
+                    selector=node.selector,
+                    node_description=node.node_description,
+                )
+                cloned.add_node_to_graph(new_node)
+            else:
+                new_node = NodeObject(
+                    name=node.name,
+                    action_function=node.action_function,
+                    output_config=copy.deepcopy(node.output_config),
+                    save_node=node.save_node,
+                    node_description=node.node_description,
+                    display_function=node.display_function,
+                )
+                cloned.add_node_to_graph(new_node)
+            node_mapping[node] = new_node
+
+        for old_node, new_node in node_mapping.items():
+            if isinstance(old_node, DecisionNode):
+                new_node._ewt_nodes = {node_mapping[n] for n in old_node._ewt_nodes}
+                new_node._ewf_nodes = {node_mapping[n] for n in old_node._ewf_nodes}
+            elif isinstance(old_node, RouterNode):
+                new_node._route_nodes = {
+                    key: {node_mapping[n] for n in targets}
+                    for key, targets in old_node._route_nodes.items()
+                }
+
+        for u, v, data in self.edges(data=True):
+            edge_data = copy.deepcopy(data)
+            edge_data["traversable"] = True
+            cloned.add_edge(node_mapping[u], node_mapping[v], **edge_data)
+
+        # Preserve runtime configuration on the clone
+        cloned.run_context = copy.deepcopy(self.run_context) if self.run_context is not None else None
+        cloned.output_handler = self.output_handler
+        cloned.save_node_outputs = self.save_node_outputs
+        cloned._hooks = []
+        cloned._persistence_hook = None
+        for hook in self._hooks:
+            if hook is self._persistence_hook and self.output_handler is not None:
+                from ..persistence.hooks import ArtifactPersistenceHook
+
+                fresh_hook = ArtifactPersistenceHook(
+                    self.output_handler,
+                    save_report=getattr(hook, "save_report", True),
+                )
+                cloned._persistence_hook = fresh_hook
+                cloned._hooks.append(fresh_hook)
+            else:
+                cloned._hooks.append(hook)
+        return cloned
+
+    def _build_run_result(self, execution_order: List[str]) -> RunResult:
+        from .nodes import DecisionNode, RouterNode
+
+        node_states: Dict[str, NodeState] = {}
+        outputs: Dict[str, Any] = {}
+        errors: Dict[str, Dict[str, Any]] = {}
+        decisions: Dict[str, Any] = {}
+
+        for node in self.nodes():
+            node_states[node.name] = node.state
+            if node.is_completed():
+                outputs[node.name] = node.get_result_value()
+            if node.error is not None:
+                errors[node.name] = dict(node.error)
+            if isinstance(node, DecisionNode) and node.decision_result is not None:
+                decisions[node.name] = node.decision_result
+            elif isinstance(node, RouterNode) and node.route_result is not None:
+                decisions[node.name] = node.route_result
+
+        try:
+            report_snapshot = self.execution_report()
+        except Exception:
+            report_snapshot = None
+
+        return RunResult(
+            node_states=node_states,
+            outputs=outputs,
+            errors=errors,
+            decisions=decisions,
+            execution_order=list(execution_order),
+            run_context=copy.deepcopy(self.run_context) if self.run_context is not None else None,
+            graph=self,
+            _report_snapshot=report_snapshot,
+        )
+
+    def execute_graph(self) -> "ExecutableGraph":
+        """Execute ready nodes deterministically until every node is terminal."""
+        if not self.is_dag():
             raise IncompleteExecutionError("Cannot execute a graph containing a cycle")
         self.validate_node_graph_consistency()
+
+        execution_order: List[str] = []
+        for hook in self._hooks:
+            hook.on_graph_start(self)
+
         while True:
             ready = next((node for node in self.nodes if self.is_node_ready(node)), None)
             if ready is None:
                 break
             try:
+                for hook in self._hooks:
+                    hook.on_node_start(self, ready)
                 ready.execute()
-                self.save_node_output(ready)
+                execution_order.append(ready.name)
+                output_value = ready.get_result_value()
+                for hook in self._hooks:
+                    hook.on_node_complete(self, ready, output_value)
             except Exception as error:
                 if ready.is_completed():
                     ready.mark_failed()
-                    ready.error = {'type': type(error).__name__, 'message': str(error),
-                                   'phase': 'saving_output'}
-                try:
-                    self._save_execution_report()
-                except Exception:
-                    self.logger.exception("Could not save diagnostics for the failed run")
+                    ready.error = {
+                        "type": type(error).__name__,
+                        "message": str(error),
+                        "phase": "saving_output",
+                    }
+                for hook in self._hooks:
+                    try:
+                        hook.on_node_error(self, ready, error)
+                    except Exception:
+                        self.logger.exception("ExecutionHook.on_node_error failed")
+                for hook in self._hooks:
+                    try:
+                        hook.on_graph_error(self, error)
+                    except Exception:
+                        self.logger.exception("ExecutionHook.on_graph_error failed")
                 raise
+
+        run_result = self._build_run_result(execution_order)
+        self.last_run = run_result
+
         incomplete = self.get_incomplete_nodes()
         failed = [node.name for node in self.nodes if node.state == NodeState.FAILED]
-        self._save_execution_report()
         if incomplete or failed:
             blocked = {
-                node.name: [pred.name for pred in self.predecessors(node)
-                            if not (pred.is_completed() or pred.is_passed())
-                            or not self.edges[pred, node].get('traversable', True)]
-                for node in sorted(incomplete, key=lambda node: node.name)
+                node.name: [
+                    pred.name
+                    for pred in self.predecessors(node)
+                    if not (pred.is_completed() or pred.is_passed())
+                    or not self.edges[pred, node].get("traversable", True)
+                ]
+                for node in sorted(incomplete, key=lambda n: n.name)
             }
-            raise IncompleteExecutionError(
+            err = IncompleteExecutionError(
                 f"Graph execution did not finish. Failed nodes: {failed}; "
                 f"blocked nodes and prerequisites: {blocked}. "
                 "Correct the graph or inputs and call reset() before retrying a failed run."
             )
+            for hook in self._hooks:
+                try:
+                    hook.on_graph_error(self, err)
+                except Exception:
+                    self.logger.exception("ExecutionHook.on_graph_error failed")
+            raise err
+
+        for hook in self._hooks:
+            hook.on_graph_complete(self, run_result)
         return self
 
-    def execution_report(self):
+    def execution_report(self) -> Dict[str, Any]:
         """Return serializable execution diagnostics and analysis provenance."""
         from ..persistence.provenance import graph_execution_report
+
         return graph_execution_report(self)
 
-    def _save_execution_report(self):
-        if self.save_node_outputs and self.output_handler is not None:
-            from ..persistence.output_types import OutputType
-            self.output_handler.save("execution_report", self.execution_report(), OutputType.JSON)
-
-    def fit(self, **kwargs):
-        """
-        Set input values and execute the graph.
-        
-        Args:
-            **kwargs: Dictionary mapping input node names to their values
-        """
-        # Get only input nodes without predecessors
+    def _bind_external_inputs(self, kwargs: Dict[str, Any]) -> None:
         external_inputs = {
-            name: node 
-            for name, node in self.input_nodes.items() 
+            name: node
+            for name, node in self.input_nodes.items()
             if not list(self.predecessors(node))
         }
-        
-        # Validate inputs
         missing_inputs = set(external_inputs.keys()) - set(kwargs.keys())
         if missing_inputs:
             raise ValueError(f"Missing values for input nodes: {missing_inputs}")
-        
         extra_inputs = set(kwargs.keys()) - set(external_inputs.keys())
         if extra_inputs:
             raise ValueError(f"Received values for non-existent input nodes: {extra_inputs}")
-        
-        # Validate and set input values
         for name, value in kwargs.items():
-            input_node = external_inputs[name]
-            input_node.set_input(value)  # Type checking happens in set_input
-        
-        # Execute the graph
+            external_inputs[name].set_input(value)
+
+    def fit(self, **kwargs: Any) -> "ExecutableGraph":
+        """Bind external inputs and execute this graph in-place, returning ``self``."""
+        self._bind_external_inputs(kwargs)
         self.execute_graph()
         return self
 
-    def get(self, name: str) -> Node:
-        """Get a node by its name.
-        
-        Args:
-            name: Name of the node to find
-            
-        Returns:
-            The node with the given name
-            
-        Raises:
-            ValueError: If no node exists with the given name
+    def run(self, **kwargs: Any) -> RunResult:
+        """Execute a fresh clone of this graph blueprint and return a :class:`RunResult`.
+
+        The blueprint graph itself remains untouched in PENDING state so it can
+        be reused across multiple runs without calling :meth:`reset`.
         """
+        instance = self.clone()
+        instance._bind_external_inputs(kwargs)
+        instance.execute_graph()
+        assert instance.last_run is not None
+        return instance.last_run
+
+    # ------------------------------------------------------------------
+    # Graph construction, replacement, and subgraph composition
+    # ------------------------------------------------------------------
+
+    def get(self, name: str) -> "Node":
         node = self._nodes_by_name.get(name)
         if node is None:
             raise ValueError(f"No node found with name '{name}'")
@@ -253,126 +462,133 @@ class ExecutableGraph(nx.DiGraph):
         self,
         name: str,
         action_function: Callable,
-        predecessors: Optional[Dict[str, str]] = None,
-        output_config: Optional[OutputConfig] = None,
+        predecessors: Optional[Union[List[str], Dict[str, Union[str, List[str]]]]] = None,
+        output_config: Optional[Any] = None,
         save_node: bool = False,
         node_description: str | None = None,
-        display_function: Optional[Callable] = None
-    ):
-        """
-        Add a node to the graph.
-        
-        Args:
-            name: Name of the node
-            action_function: Function to execute
-            predecessors: Dict mapping argument names to predecessor node names
-            condition: Optional callable that returns a boolean 
-              and determines if node should execute
-            output_config: Optional configuration for node output
-            save_node: Whether to save the node's output
-            
-        Returns:
-            self for method chaining
-        """
-        # Create the node
+        display_function: Optional[Callable] = None,
+    ) -> "ExecutableGraph":
         from .nodes import Node as NodeObject
+
         node = NodeObject(
             name=name,
             action_function=action_function,
             output_config=output_config,
             save_node=save_node,
             display_function=display_function,
-            node_description=node_description
+            node_description=node_description,
         )
-        
-        # Use add_node to handle the rest
-        return self.add_node_with_predecessors( node, predecessors)
-    
-    def add_node_to_graph(self, node, **attr):
-        """Add a node to the graph and set the graph reference on the node."""
-        if not hasattr(node, 'name'):
+        return self.add_node_with_predecessors(node, predecessors)
+
+    def replace_node(
+        self,
+        name: str,
+        action_function: Callable,
+        *,
+        output_config: Any = _UNSET,
+        save_node: Any = _UNSET,
+        node_description: Any = _UNSET,
+        display_function: Any = _UNSET,
+    ) -> "ExecutableGraph":
+        """Replace an existing Node's callable in-place while preserving all edges and branches."""
+        from .nodes import DecisionNode, InputNode, RouterNode
+
+        node = self.get(name)
+        if isinstance(node, (InputNode, DecisionNode, RouterNode)):
+            raise TypeError(
+                f"Cannot replace {type(node).__name__} '{name}' with replace_node(); "
+                "only standard action nodes can be swapped in-place."
+            )
+        if node.state != NodeState.PENDING:
+            raise ValueError(
+                f"Cannot replace node '{name}' while in state {node.state.value}; call reset() first."
+            )
+
+        new_save = node.save_node if save_node is _UNSET else bool(save_node)
+        if output_config is _UNSET:
+            new_output_config = None if not new_save else node.output_config
+        else:
+            new_output_config = output_config
+        return_annotation = node._get_return_annotation(action_function)
+        node._validate_save_configuration(new_save, return_annotation, new_output_config)
+        node.validate_action_function_static(name, action_function)
+
+        node.action_function = action_function
+        node.save_node = new_save
+        node.output_config = new_output_config
+        if node_description is not _UNSET:
+            node.node_description = node_description
+        else:
+            node.node_description = inspect.getdoc(getattr(action_function, "func", action_function))
+        if display_function is not _UNSET:
+            node.display_function = display_function
+        return self
+
+    def add_node_to_graph(self, node: Any, **attr: Any) -> None:
+        if not hasattr(node, "name"):
             raise ValueError(f"Node must have a name, got {type(node)}")
-        
         if node.name in self._nodes_by_name:
             raise ValueError(
                 f"Cannot add node: a node with name '{node.name}' already exists in the graph"
             )
-            
-        # Check if node is already in another graph
-        if hasattr(node, 'graph') and node.graph is not None and node.graph != self:
+        if hasattr(node, "graph") and node.graph is not None and node.graph != self:
             raise ValueError(
                 f"Cannot add node '{node.name}': node is already part of a different graph"
             )
-        
-        # Set the graph reference on the node
         node._set_graph_reference(self)
-
-        # Add the node to the graph
         self._nodes_by_name[node.name] = node
-        super().add_node(node, **attr)
+        self._graph.add_node(node, **attr)
 
-
-    # Override the original add_node to prevent direct addition
-    def add_node(self, node, **attr):
-        """Override to ensure nodes are added through add_node_to_graph."""
-        if hasattr(node, '_set_graph_reference'):
+    def add_node(self, node: Any, **attr: Any) -> None:
+        if hasattr(node, "_set_graph_reference"):
             return self.add_node_to_graph(node, **attr)
-        else:
-            raise ValueError(f"Node must be a Node or subclass, got {type(node)}")
+        raise ValueError(f"Node must be a Node or subclass, got {type(node)}")
 
-    def create_input_node(self, name: str, input_dtype: type = Any):
-        """Add an input node to the graph."""
+    def create_input_node(self, name: str, input_dtype: type = Any) -> "ExecutableGraph":
         from .nodes import InputNode as InputNodeObject
+
         input_node = InputNodeObject(name=name, input_dtype=input_dtype)
         self.add_node_to_graph(input_node)
         self._input_nodes[name] = input_node
         return self
 
-    def merge_with(self, other: 'ExecutableGraph', *wirings) -> 'ExecutableGraph':
-        """Merge another graph into this one with explicit wiring.
-        
-        Args:
-            other: The graph to merge into this one
-            *wirings: Variable number of wiring tuples created by the >> operator
-            
-        Example:
-            g1.merge_with(g2, 
-                node1 >> input_node1,
-                node2 >> input_node2
-            )
-        """
-        from .nodes import InputNode, Node as NodeObject, DecisionNode
+    def attach_subgraph(
+        self, subgraph: "ExecutableGraph", *wirings: Any
+    ) -> "ExecutableGraph":
+        """Compose a reusable subgraph into this graph via explicit ``>>`` wirings."""
+        return self.merge_with(subgraph, *wirings)
 
-        # Validate states first
-        non_pending_nodes_self = [
-            node.name for node in self.nodes() 
-            if hasattr(node, 'state') and node.state != NodeState.PENDING
-        ]
+    def merge_with(self, other: "ExecutableGraph", *wirings: Any) -> "ExecutableGraph":
+        """Merge another graph into this one with explicit ``source >> target`` wirings."""
+        from .nodes import DecisionNode, InputNode, Node as NodeObject, RouterNode
 
-        non_pending_nodes_other = [             
-            node.name for node in other.nodes() 
-            if hasattr(node, 'state') and node.state != NodeState.PENDING
+        non_pending_self = [
+            node.name
+            for node in self.nodes()
+            if hasattr(node, "state") and node.state != NodeState.PENDING
         ]
-        if non_pending_nodes_self:
+        non_pending_other = [
+            node.name
+            for node in other.nodes()
+            if hasattr(node, "state") and node.state != NodeState.PENDING
+        ]
+        if non_pending_self:
             raise ValueError(
                 "Cannot merge graphs: the following nodes in the source graph "
-                f"are not in PENDING state: {non_pending_nodes_self}"
+                f"are not in PENDING state: {non_pending_self}"
             )
-        if non_pending_nodes_other:
+        if non_pending_other:
             raise ValueError(
                 "Cannot merge graphs: the following nodes in the target graph "
-                f"are not in PENDING state: {non_pending_nodes_other}"
+                f"are not in PENDING state: {non_pending_other}"
             )
-
-        # Validate wirings
         if not wirings:
             raise ValueError(
                 "At least one wiring (e.g., node1 >> input_node2) must be provided "
                 "to ensure graphs are connected"
             )
 
-        targets = dict()
-        # Validate that all wirings are between the two graphs
+        targets: Dict[Any, Any] = {}
         for wiring in wirings:
             source, target = wiring
             if source.graph is not self or target.graph is not other:
@@ -390,42 +606,36 @@ class ExecutableGraph(nx.DiGraph):
                     f"Cannot add wiring: {source.name} >> {target.name}. "
                     "Target node already has a wiring"
                 )
-            targets.update({target: source})
-        
-        # Create mapping of old nodes to new nodes
-        node_mapping = {}
-        
-        # Re-initialize nodes from other graph
+            targets[target] = source
+
+        node_mapping: Dict[Any, Any] = {}
         for node in other.nodes():
-            # Generate unique name if there's a conflict
             new_name = node.name
             counter = 1
             while new_name in self._nodes_by_name:
                 new_name = f"{node.name}_{counter}"
                 counter += 1
-            
+
             if new_name != node.name:
                 self.logger.info(
                     f"Renaming node '{node.name}' to '{new_name}' during merge to avoid name conflict"
                 )
-            
+
             if isinstance(node, InputNode):
                 if node in targets:
-                    def make_pass_function(dtype, param_name):
+                    def make_pass_function(dtype: Any, param_name: str):
                         def pass_input(**kwargs):
                             return kwargs[param_name]
-                        
-                        # Create explicit signature with one keyword-only parameter
-                        pass_input.__signature__ = Signature([
-                            Parameter(param_name, Parameter.KEYWORD_ONLY, annotation=dtype)
-                        ])
-                        pass_input.__annotations__ = {param_name: dtype, 'return': dtype}
+
+                        pass_input.__signature__ = Signature(
+                            [Parameter(param_name, Parameter.KEYWORD_ONLY, annotation=dtype)]
+                        )
+                        pass_input.__annotations__ = {param_name: dtype, "return": dtype}
                         pass_input._notebook_passthrough = True
                         return pass_input
-                    
+
                     new_node = NodeObject(
                         name=new_name,
-                        # New action function that passes the input from the source node
                         action_function=make_pass_function(node.input_dtype, targets[node].name),
                     )
                     self.add_node_to_graph(new_node)
@@ -440,155 +650,136 @@ class ExecutableGraph(nx.DiGraph):
                 )
                 self.add_node_to_graph(new_node)
                 node_mapping[node] = new_node
-            elif isinstance(node, Node):
+            elif isinstance(node, RouterNode):
+                new_node = RouterNode(
+                    name=new_name,
+                    selector=node.selector,
+                    node_description=node.node_description,
+                )
+                self.add_node_to_graph(new_node)
+                node_mapping[node] = new_node
+            elif isinstance(node, BaseNode):
                 new_node = NodeObject(
                     name=new_name,
                     action_function=node.action_function,
                     output_config=copy.deepcopy(node.output_config),
-                    save_node=bool(node.output_config),
+                    save_node=node.save_node,
                     node_description=node.node_description,
                     display_function=node.display_function,
                 )
                 self.add_node_to_graph(new_node)
                 node_mapping[node] = new_node
-                
             else:
                 raise ValueError(f"Invalid node type: {type(node)}")
 
-        # Rebuild branch membership using cloned nodes, including renamed nodes.
         for old_node, new_node in node_mapping.items():
             if isinstance(old_node, DecisionNode):
                 new_node._ewt_nodes = {node_mapping[n] for n in old_node._ewt_nodes}
                 new_node._ewf_nodes = {node_mapping[n] for n in old_node._ewf_nodes}
+            elif isinstance(old_node, RouterNode):
+                new_node._route_nodes = {
+                    key: {node_mapping[n] for n in target_nodes}
+                    for key, target_nodes in old_node._route_nodes.items()
+                }
 
-        # Add edges from the original graph
+        from .nodes import _BranchingNode
+
         for u, v, data in other.edges(data=True):
-            if u in node_mapping and v in node_mapping:  # Only add edges between nodes we've mapped
+            if u in node_mapping and v in node_mapping:
                 new_u = node_mapping[u]
                 new_v = node_mapping[v]
                 edge_data = copy.deepcopy(data)
-                # Normal nodes emit their own name, so compose a rename with
-                # this edge's existing alias. Decisions forward names already
-                # resolved on their incoming edges; their aliases stay intact.
-                if not isinstance(u, DecisionNode):
-                    original_argument = edge_data.get('output_aliases', {}).get(u.name, u.name)
-                    edge_data['output_aliases'] = {new_u.name: original_argument}
+                if not isinstance(u, _BranchingNode):
+                    original_argument = edge_data.get("output_aliases", {}).get(u.name, u.name)
+                    edge_data["output_aliases"] = {new_u.name: original_argument}
                 self.add_edge(new_u, new_v, **edge_data)
 
-        # Add the wiring edges
-        for wiring in wirings:
-            source, target = wiring
-            new_target = node_mapping[target]
-            self.add_edge(source, new_target)
+        for source, target in wirings:
+            self.add_edge(source, node_mapping[target])
 
-        return self 
+        return self
 
     def to_text(self) -> str:
-        """Generate a text representation of the graph for debugging.
-        
-        Returns:
-            A string containing a text visualization of the graph structure.
-        """
-        from .nodes import InputNode
-        output = []
-        
-        # Header
-        output.append("Graph Structure:")
-        output.append("=" * 50)
-        
-        # Nodes section
-        output.append("\nNodes:")
-        output.append("-" * 20)
+        """Generate a readable text representation of the graph structure."""
+        from .nodes import DecisionNode, InputNode, RouterNode
+
+        output = ["Graph Structure:", "=" * 50, "\nNodes:", "-" * 20]
         for node in sorted(self._nodes_by_name.values(), key=lambda n: n.name):
-            node_type = "InputNode" if isinstance(node, InputNode) else "Node"
+            if isinstance(node, InputNode):
+                node_type = "InputNode"
+            elif isinstance(node, DecisionNode):
+                node_type = "DecisionNode"
+            elif isinstance(node, RouterNode):
+                node_type = "RouterNode"
+            else:
+                node_type = "Node"
             state = f"[{node.state.value}]" if hasattr(node, "state") else ""
             output.append(f"{node.name} ({node_type}) {state}")
-        
-        # Edges section
-        output.append("\nConnections:")
-        output.append("-" * 20)
+
+        output.extend(["\nConnections:", "-" * 20])
         for u, v, data in sorted(self.edges(data=True), key=lambda x: (x[0].name, x[1].name)):
-            arg_names = data.get('argument_names')
+            arg_names = data.get("argument_names")
             arg_name = f" as {arg_names}" if arg_names else ""
             output.append(f"{u.name} -> {v.name}{arg_name}")
-        
-        # Input nodes section
-        output.append("\nExternal Inputs:")
-        output.append("-" * 20)
+
+        output.extend(["\nExternal Inputs:", "-" * 20])
         for name, node in sorted(self.input_nodes.items()):
-            preds = list(self.predecessors(node))
-            if not preds:  # Only show external inputs
-                dtype = getattr(node, 'input_dtype', 'Any').__name__
-                output.append(f"{name} (expects {dtype})")
-        
+            if not list(self.predecessors(node)):
+                dtype = getattr(node, "input_dtype", Any)
+                dtype_name = getattr(dtype, "__name__", str(dtype))
+                output.append(f"{name} (expects {dtype_name})")
+
         return "\n".join(output)
 
-    def print_graph(self):
-        """Print a text representation of the graph."""
+    def print_graph(self) -> None:
         print(self.to_text())
 
-    def get_node_predecessors(self, node) -> set:
-        """Returns all predecessor nodes for the given node.
-        
-        Args:
-            node: The node whose predecessors to retrieve
-            
-        Returns:
-            Set of predecessor nodes
-        """
+    def get_node_predecessors(self, node: Any) -> set:
         return set(self.predecessors(node))
 
-    def get_node_successors(self, node) -> set:
-        """Returns all successor nodes for the given node.
-        
-        Args:
-            node: The node whose successors to retrieve
-            
-        Returns:
-            Set of successor nodes
-        """
+    def get_node_successors(self, node: Any) -> set:
         return set(self.successors(node))
 
-    def get_node_explicit_argument_names(self, node) -> set:
-        """Return explicit bindings, including names forwarded by decisions."""
-        from .nodes import DecisionNode
-        names = set()
+    def get_node_explicit_argument_names(self, node: Any) -> set:
+        """Return explicit bindings, including names forwarded by branching nodes."""
+        from .nodes import _BranchingNode
+
+        names: set[str] = set()
         for predecessor in self.predecessors(node):
             edge = self.edges[predecessor, node]
-            bindings = edge.get('argument_names')
+            bindings = edge.get("argument_names")
             if bindings:
                 names.update(bindings)
-            elif isinstance(predecessor, DecisionNode):
-                aliases = edge.get('output_aliases', {})
-                names.update(aliases.get(name, name)
-                             for name in self.get_node_explicit_argument_names(predecessor))
+            elif isinstance(predecessor, _BranchingNode):
+                aliases = edge.get("output_aliases", {})
+                names.update(
+                    aliases.get(name, name)
+                    for name in self.get_node_explicit_argument_names(predecessor)
+                )
         return names
 
-    def get_node_predecessor_outputs(self, node) -> dict:
-        """Get outputs from immediate predecessor nodes of the given node.
-        
-        Args:
-            node: The node whose predecessor outputs to retrieve
-            
-        Returns:
-            Dictionary mapping predecessor node names to their outputs
-        """
-        all_outputs = {}
-        providers = {}
+    def get_node_predecessor_outputs(self, node: Any) -> dict:
+        """Collect outputs from completed, traversable immediate predecessors."""
+        all_outputs: Dict[str, Any] = {}
+        providers: Dict[str, str] = {}
         for predecessor in self.predecessors(node):
-            if predecessor.is_passed():
+            edge = self.edges[predecessor, node]
+            if predecessor.is_passed() or not edge.get("traversable", True):
                 continue
             if not predecessor.is_completed():
-                raise ValueError(f"Predecessor {predecessor.name} is not completed or passed")
-            edge = self.edges[predecessor, node]
-            bindings = edge.get('argument_names')
+                raise ValueError(
+                    f"Predecessor {predecessor.name} is not completed or passed"
+                )
+            bindings = edge.get("argument_names")
             if bindings:
                 value = predecessor.output.get_only_item()
                 outputs = {name: value for name in bindings}
             else:
-                aliases = edge.get('output_aliases', {})
-                outputs = {aliases.get(key, key): value
-                           for key, value in predecessor.output.result_dict.items()}
+                aliases = edge.get("output_aliases", {})
+                outputs = {
+                    aliases.get(key, key): value
+                    for key, value in predecessor.output.result_dict.items()
+                }
             for name, value in outputs.items():
                 if name in all_outputs and (bindings or all_outputs[name] is not value):
                     raise ValueError(
@@ -600,106 +791,116 @@ class ExecutableGraph(nx.DiGraph):
                 providers[name] = predecessor.name
         return all_outputs
 
-    def is_node_ready(self, node) -> bool:
-        """Check if a node is ready to be executed.
-        
-        A node is ready when:
-        1. It is in PENDING state
-        2. All incoming edges are traversable and from completed/passed nodes
-        
-        Args:
-            node: The node to check
-            
-        Returns:
-            True if the node is ready to be executed, False otherwise
-        """
+    def is_node_ready(self, node: Any) -> bool:
+        """Check whether a PENDING node has all predecessors settled and an active path."""
+        from .nodes import _BranchingNode
+
         if node.state != NodeState.PENDING:
             return False
-        
-        # Check all incoming edges
-        for pred in self.predecessors(node):
-            edge = self.edges[pred, node]
-            # If any predecessor is not completed/passed or edge is not traversable, node is not ready
-            if not (pred.is_completed() or pred.is_passed()) or not edge.get('traversable', True):
-                return False
-        
-        return True
 
-    def validate_node_graph_consistency(self):
-        """Validate that all nodes in the graph have this graph as their graph reference."""
-        inconsistent_nodes = []
-        for node in self.nodes():
-            if hasattr(node, 'graph'):
-                if node.graph != self:
-                    inconsistent_nodes.append(node.name)
-        
-        if inconsistent_nodes:
+        preds = list(self.predecessors(node))
+        if not preds:
+            return True
+
+        branch_preds = [pred for pred in preds if isinstance(pred, _BranchingNode)]
+        has_active_edge = False
+        has_active_branch = False
+        for pred in preds:
+            edge = self.edges[pred, node]
+            if not edge.get("traversable", True):
+                continue
+            if not (pred.is_completed() or pred.is_passed()):
+                return False
+            if pred.is_completed():
+                has_active_edge = True
+                if isinstance(pred, _BranchingNode):
+                    has_active_branch = True
+
+        if branch_preds and not has_active_branch:
+            return False
+        return has_active_edge
+
+    def validate_node_graph_consistency(self) -> bool:
+        inconsistent = [
+            node.name
+            for node in self.nodes()
+            if hasattr(node, "graph") and node.graph != self
+        ]
+        if inconsistent:
             raise ValueError(
-                f"Graph inconsistency detected: the following nodes do not reference this graph: "
-                f"{inconsistent_nodes}"
+                "Graph inconsistency detected: the following nodes do not reference this graph: "
+                f"{inconsistent}"
             )
         return True
 
-    def can_wire_nodes(self, source: Node, target: Node) -> bool:
-        """Tests if one node can be wired to another node.
-        
-        Args:
-            source: The source node that will output data
-            target: The target node that will receive data
-            
-        Returns:
-            bool: True if nodes can be wired, False otherwise
-            
-        Raises:
-            ValueError: If target is not an InputNode
-            TypeError: If there is a type mismatch between nodes
-        """
+    def can_wire_nodes(self, source: "Node", target: "Node") -> bool:
+        import types
+        from typing import get_args, get_origin
         from .nodes import InputNode
-        import inspect
-        from typing import Any
-        import warnings
-        
+
         if not isinstance(target, InputNode):
             raise ValueError(f"Target node must be an input node, got {type(target)}")
 
-        # Get return type from action function signature
-        return_annotation = inspect.signature(source.action_function).return_annotation
-
-        # Get expected input type from InputNode
+        return_annotation = source._get_return_annotation(source.action_function)
         input_type = target.input_dtype
 
-        # Warn if types cannot be validated
-        if return_annotation == inspect.Parameter.empty:
+        if return_annotation is inspect.Parameter.empty or return_annotation is Any:
             warnings.warn(
                 f"Cannot validate connection: {source.name} -> {target.name}. "
                 f"Node {source.name}'s action function lacks return type annotation."
             )
             return True
-        elif input_type == Any:
+        if input_type is Any:
             warnings.warn(
                 f"Cannot validate connection: {source.name} -> {target.name}. "
                 f"Input node {target.name} accepts Any type."
             )
             return True
-        # Validate types if both are specified
-        elif return_annotation != inspect.Parameter.empty and input_type != Any:
-            if not issubclass(return_annotation, input_type):
+        if not isinstance(input_type, type):
+            return True
+
+        origin = get_origin(return_annotation)
+        if origin is Union or origin is types.UnionType:
+            union_args = [arg for arg in get_args(return_annotation) if arg is not type(None)]
+            if union_args and all(
+                isinstance(get_origin(arg) or arg, type)
+                and issubclass(get_origin(arg) or arg, input_type)
+                for arg in union_args
+            ):
+                return True
+            if union_args and any(
+                isinstance(get_origin(arg) or arg, type)
+                and not issubclass(get_origin(arg) or arg, input_type)
+                for arg in union_args
+            ):
                 raise TypeError(
                     f"Type mismatch in connection {source.name} -> {target.name}: "
-                    f"Node outputs {return_annotation.__name__}, but input node expects {input_type.__name__}"
+                    f"Node outputs {return_annotation}, "
+                    f"but input node expects {input_type.__name__}"
                 )
-        return True
-    
-    def add_node_with_predecessors(self, node, predecessors):
-        """Connect predecessors by name or explicit argument bindings.
+            return True
 
-        A list preserves predecessor output names. A dict maps function
-        arguments to a predecessor name or a list of alternative predecessor
-        names. Exactly one alternative must complete; skipped nodes contribute
-        no value. For example ``{'data': ['clean_a', 'clean_b']}``.
-        """
+        candidate = origin if isinstance(origin, type) else return_annotation
+        if not isinstance(candidate, type):
+            warnings.warn(
+                f"Cannot validate connection: {source.name} -> {target.name}. "
+                f"Unresolved return type annotation: {return_annotation!r}."
+            )
+            return True
+
+        if not issubclass(candidate, input_type):
+            raise TypeError(
+                f"Type mismatch in connection {source.name} -> {target.name}: "
+                f"Node outputs {candidate.__name__}, "
+                f"but input node expects {input_type.__name__}"
+            )
+        return True
+
+    def add_node_with_predecessors(
+        self, node: Any, predecessors: Optional[Any]
+    ) -> "ExecutableGraph":
         predecessors = predecessors or []
-        edges = {}
+        edges: Dict[str, List[str]] = {}
         if isinstance(predecessors, dict):
             for argument, sources in predecessors.items():
                 if isinstance(sources, str):
@@ -715,124 +916,96 @@ class ExecutableGraph(nx.DiGraph):
                 raise ValueError(f"Predecessor node {source} not found in graph")
         self.add_node_to_graph(node)
         for source, arguments in edges.items():
-            attrs = {'argument_names': arguments} if arguments else {}
+            attrs = {"argument_names": arguments} if arguments else {}
             self.add_edge(self.get(source), node, **attrs)
         return self
 
-    def add_edge(self, u, v, **attr):
-        """Add a dependency, preserving explicit edge metadata."""
+    def add_edge(self, u: Any, v: Any, **attr: Any) -> None:
         if u not in self or v not in self:
-            raise ValueError("Both nodes must be added to this graph before connecting them")
-        if u is v or nx.has_path(self, v, u):
+            raise ValueError(
+                "Both nodes must be added to this graph before connecting them"
+            )
+        if u is v or nx.has_path(self._graph, v, u):
             raise ValueError("Adding this dependency would create a cycle")
-        attr.setdefault('traversable', True)
-        super().add_edge(u, v, **attr)
+        attr.setdefault("traversable", True)
+        self._graph.add_edge(u, v, **attr)
 
     def create_decision_node(
         self,
         name: str,
         condition: Callable,
-        predecessors: Optional[List[str]] = None,
+        predecessors: Optional[Union[List[str], Dict[str, Union[str, List[str]]]]] = None,
         save_node: bool = False,
         node_description: Optional[str] = None,
-    ):
-        """
-        Add a decision node to the graph.
-        
-        Args:
-            name: Name of the node
-            condition: function that returns a boolean
-            predecessors: List of predecessor node names
-            output_config: Optional configuration for node output
-            save_node: Whether to save the node's output
-            
-        Returns:
-            self for method chaining
-        """
+    ) -> "ExecutableGraph":
         from .nodes import DecisionNode
-        
+
         node = DecisionNode(
             name=name,
             condition=condition,
             node_description=node_description,
         )
-        
-        # Use add_node to handle the rest
         return self.add_node_with_predecessors(node, predecessors)
 
-    def when_true(self, decision_node_name: str, ewt_node_name: str):
-        """
-        Define nodes that should execute when a decision node's condition is true.
-        
-        Args:
-            decision_node_name: Name of the decision node
-            ewt_node_name: Name of the node to execute when the condition is true
-        """
-        decision_node = self.get(decision_node_name)
+    def create_router_node(
+        self,
+        name: str,
+        selector: Callable[..., Hashable],
+        predecessors: Optional[Union[List[str], Dict[str, Union[str, List[str]]]]] = None,
+        node_description: Optional[str] = None,
+    ) -> "ExecutableGraph":
+        from .nodes import RouterNode
+
+        node = RouterNode(
+            name=name,
+            selector=selector,
+            node_description=node_description,
+        )
+        return self.add_node_with_predecessors(node, predecessors)
+
+    def when_true(self, decision_node_name: str, ewt_node_name: str) -> "ExecutableGraph":
         from .nodes import DecisionNode
-        
+
+        decision_node = self.get(decision_node_name)
         if not isinstance(decision_node, DecisionNode):
             raise ValueError(f"Node '{decision_node_name}' is not a DecisionNode")
-        
         decision_node.add_execute_when_true(self.get(ewt_node_name))
         return self
 
-    def when_false(self, decision_node_name, ewf_node_name):
-        """
-        Define nodes that should execute when a decision node's condition is false.
-        
-        Args:
-            decision_node_name: Name of the decision node
-            ewf_node_name: Name of the node to execute when the condition is false
-        """
-        decision_node = self.get(decision_node_name)
+    def when_false(self, decision_node_name: str, ewf_node_name: str) -> "ExecutableGraph":
         from .nodes import DecisionNode
+
+        decision_node = self.get(decision_node_name)
         if not isinstance(decision_node, DecisionNode):
             raise ValueError(f"Node '{decision_node_name}' is not a DecisionNode")
         decision_node.add_execute_when_false(self.get(ewf_node_name))
         return self
 
-    def __getstate__(self):
-        """Custom serialization to exclude runtime configuration."""
+    def when_route(
+        self,
+        router_node_name: str,
+        route_key: Hashable,
+        target_node_name: str,
+    ) -> "ExecutableGraph":
+        from .nodes import RouterNode
+
+        router_node = self.get(router_node_name)
+        if not isinstance(router_node, RouterNode):
+            raise ValueError(f"Node '{router_node_name}' is not a RouterNode")
+        router_node.add_route(route_key, self.get(target_node_name))
+        return self
+
+    def __getstate__(self) -> Dict[str, Any]:
         state = self.__dict__.copy()
-        # Remove runtime configuration that shouldn't be serialized
-        state['run_context'] = None
-        state['output_handler'] = None
-        state['save_node_outputs'] = False
-        # Remove logger as it's not serializable
-        if 'logger' in state:
-            del state['logger']
+        state["run_context"] = None
+        state["output_handler"] = None
+        state["save_node_outputs"] = False
+        state["_hooks"] = []
+        state["_persistence_hook"] = None
+        state["last_run"] = None
+        state.pop("logger", None)
         return state
 
-    def __setstate__(self, state):
-        """Custom deserialization to restore object state."""
+    def __setstate__(self, state: Dict[str, Any]) -> None:
         self.__dict__.update(state)
         self.logger = logger
-        # Runtime configuration will be None and needs to be set via configure_runtime()
-
-    # save/load removed; use to_yaml / from_yaml instead.
-
-    def to_yaml(self, filepath: Union[str, Path]) -> Path:
-        """Serialise this graph to a YAML file.
-
-        Parameters
-        ----------
-        filepath : Union[str, Path]
-            Destination where the YAML should be written.
-
-        Returns
-        -------
-        Path
-            Absolute path of the written file.
-        """
-        from pyautocausal.persistence.yaml_codec import graph_to_yaml  # Local import to avoid heavy deps at module import time
-        return graph_to_yaml(self, filepath)
-
-    @classmethod
-    def from_yaml(cls, filepath: Union[str, Path]) -> "ExecutableGraph":
-        """Load a graph from a YAML file previously produced by :py:meth:`to_yaml`."""
-        from pyautocausal.persistence.yaml_codec import yaml_to_graph
-        loaded = yaml_to_graph(filepath)
-        if not isinstance(loaded, cls):
-            raise TypeError(f"Loaded object is type {type(loaded)}, expected ExecutableGraph")
-        return loaded

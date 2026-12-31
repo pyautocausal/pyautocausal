@@ -98,9 +98,7 @@ assert left.get("answer").get_result_value() == 10
 
 Name collisions in the copied graph receive suffixes such as `_1`. Branch registrations and argument bindings follow the renamed nodes. Unwired right-hand inputs remain external inputs in the combined graph. Configure the combined graph's output handler and run context on the left graph.
 
-Completed nodes do not automatically rerun on another `fit()`. Call `reset()` before a new analysis: it clears node results, inputs, errors, counts and decisions while retaining graph structure and runtime configuration. It cannot run while a node is running.
-
-`to_yaml(path)` and `ExecutableGraph.from_yaml(path)` round-trip the graph definition, including branch registrations, bindings and descriptions. They do not store fitted results or runtime configuration. Configure output handling and run context on a restored graph before execution. Importable function definitions and their dependencies must remain available.
+Completed nodes do not automatically rerun on another `fit()`. Call `reset()` before a new analysis, or call `run(**inputs)` to execute a fresh clone and receive an immutable `RunResult` snapshot while keeping the blueprint in `PENDING` state. Use `replace_node(name, new_callable)` to swap an action node in-place while preserving all edges and branch wiring, and `create_router_node()` / `when_route()` for multi-way routing.
 
 ## Saving values and diagnosing failures
 

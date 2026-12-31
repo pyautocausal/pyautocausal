@@ -1,22 +1,22 @@
-from typing import Protocol, runtime_checkable, Optional
-from ..persistence.output_config import OutputConfig
+from typing import Any, Optional, Protocol, runtime_checkable
 
 
 @runtime_checkable
 class Node(Protocol):
-    """Protocol defining the interface for nodes in the executable graph"""
+    """Protocol defining the interface for nodes in the executable graph."""
+
     name: str
     output: Optional[object]
-    output_config: Optional[OutputConfig]
-    
+    output_config: Optional[Any]
+
     def is_running(self) -> bool:
-        """Returns True if the node is currently running"""
+        """Returns True if the node is currently running."""
         ...
-    
+
     def is_completed(self) -> bool:
-        """Returns True if the node has completed execution"""
+        """Returns True if the node has completed execution."""
         ...
-    
+
     def execute(self) -> None:
-        """Execute the node's operation"""
-        ... 
+        """Execute the node's operation."""
+        ...

@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "pyautocausal"
-version = "0.1.2"
+version = "0.2.0"
 description = "Automated causal inference pipelines for data scientists"
 authors = ["Nicholas Topousis <nicktopousis@gmail.com>", "Yogam Tchokni <yogamtchokni@gmail.com >"]
 license = "MIT"
@@ -31,30 +31,25 @@ pandas = ">=1.1.2"
 matplotlib = ">=2.2.3"
 pyarrow = "^18.1.0"
 statsmodels = "^0.14.1"
-nbformat = "^5.10.4"
 # DoubleML 0.10 uses force_all_finite, removed in scikit-learn 1.8.
 scikit-learn = ">=1.6.1,<1.8"
-pyyaml = "^6.0"
 linearmodels = "^6.1"
-cloudpickle = "^3.1.1"
 numpy = ">=1.17"
 scipy = ">=1.4.1"
+nbformat = {version = "^5.10.4", optional = true}
 nbconvert = {version = "^7.16.6", optional = true}
 nbclient = {version = "^0.10.2", optional = true}
 ipykernel = {version = "^6.30.0", optional = true}
 doubleml = {version = ">=0.10.1,<0.11", optional = true}
 
 [tool.poetry.extras]
-notebooks = ["nbconvert", "nbclient", "ipykernel"]
+notebooks = ["nbformat", "nbconvert", "nbclient", "ipykernel"]
 doubleml = ["doubleml"]
-all = ["nbconvert", "nbclient", "ipykernel", "doubleml"]
+all = ["nbformat", "nbconvert", "nbclient", "ipykernel", "doubleml"]
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.0.2"
 pytz = ">=2024.1"
-nbconvert = "^7.16.6"
-nbclient = "^0.10.2"
-ipykernel = "^6.30.0"
 
 [tool.pytest.ini_options]
 markers = ["scientific: longer prespecified statistical benchmarks for release validation"]

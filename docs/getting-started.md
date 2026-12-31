@@ -1,6 +1,6 @@
 # Getting started
 
-Use Python 3.10–3.12 and install the corrected 0.1.2 GitHub wheel with the commands in the [README](../README.md#installation). Choose the **`notebooks` extra** to complete this guide through HTML export. The base wheel supports estimation and notebook generation; it does not execute notebooks. PyPI publication is separate; older PyPI versions lack these correctness fixes.
+Use Python 3.10–3.12 and install PyAutoCausal with the commands in the [README](../README.md#installation). Choose the **`notebooks` extra** to generate and execute notebooks through HTML export. The base wheel supports estimation, artifact persistence, and headless report export (`export_outputs(..., headless=True)`).
 
 ## Verify a simple result
 
@@ -78,7 +78,7 @@ Keep the output directory together when moving or sharing it. Run the notebook w
 
 ### Generate a notebook without executing HTML
 
-With the base package, the lower-level exporter can generate a notebook from the fitted `graph` above:
+With the `notebooks` extra installed, the lower-level exporter can generate a notebook from the fitted `graph` (or `RunResult`) above:
 
 ```python
 from pyautocausal.persistence.notebook_export import NotebookExporter

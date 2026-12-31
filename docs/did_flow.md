@@ -24,7 +24,7 @@ The staggered path fits a panel event-study model and one Callaway–Sant'Anna c
 
 The post-period decision counts distinct nonnegative relative periods in the cleaned panel, including treatment onset as period zero. It is a routing rule, not a check that every treated unit has the same follow-up support. The never-treated decision uses the fraction of distinct units, with a default threshold of 10%; it is not a test of whether those units form a credible comparison group.
 
-Implementation: [core routing](../pyautocausal/pipelines/example_graph/core.py), [branch construction](../pyautocausal/pipelines/example_graph/branches.py), and [decision conditions](../pyautocausal/pipelines/library/conditions.py).
+Implementation: [panel pipeline](../pyautocausal/pipelines/panel.py), [shared builders](../pyautocausal/pipelines/base.py), and [decision conditions](../pyautocausal/pipelines/library/conditions.py).
 
 ## Decisions the analyst must make
 

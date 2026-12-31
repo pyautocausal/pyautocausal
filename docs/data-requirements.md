@@ -104,7 +104,7 @@ Synthetic DiD additionally requires a complete unit-by-period grid, donors, pret
 `AutoCleaner` exposes individual checks and transformation metadata. With the example panel above:
 
 ```python
-from pyautocausal.data_cleaner_interface.autocleaner import AutoCleaner
+from pyautocausal.data import AutoCleaner
 
 cleaner = (
     AutoCleaner(unit_column='id_unit')
@@ -124,4 +124,4 @@ time_record = next(
 print(time_record['details']['value_mapping'])
 ```
 
-Manually chosen imputation is separate from the factory's drop/reject policy. Add `check_causal_design` to a custom cleaner to validate its final sample; merely running schema checks does not request this revalidation. A failed post-cleaning design check raises `DataValidationError` with `validation_result`, `cleaning_metadata` and `cleaning_history`. See the [validation module guide](../pyautocausal/data_validation/README.md) for diagnostic checks without cleaning.
+Manually chosen imputation is separate from the factory's drop/reject policy. Add `check_causal_design` to a custom cleaner to validate its final sample; merely running schema checks does not request this revalidation. A failed post-cleaning design check raises `DataValidationError` with `report`, `cleaning_metadata` and `cleaning_history`. See the [data package](../pyautocausal/data/) for composable `DataStep` pipelines.

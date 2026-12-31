@@ -14,7 +14,6 @@ from pyautocausal.core.results import EstimationResult, InferenceStatus
 from pyautocausal.pipelines.library.specifications import (
     BaseSpec, DiDSpec, StaggeredDiDSpec, EventStudySpec
 )
-from pyautocausal.persistence.parameter_mapper import make_transformable
 from pyautocausal.persistence.output_config import OutputConfig, OutputType
 from pyautocausal._backends.synthdid.plot import plot_synthdid
 
@@ -175,7 +174,6 @@ def _plot_uplift_curve_native(y_true, uplift_scores, treatment, ax=None, **kwarg
     return fig, ax
 
 
-@make_transformable
 def uplift_curve_plot(spec: UpliftSpec, **kwargs) -> plt.Figure:
     """
     Create uplift curve plot using native implementation.
@@ -224,7 +222,6 @@ def _extract_event_study_results(spec: Union[EventStudySpec, StaggeredDiDSpec], 
     return pd.DataFrame(rows, columns=['period', 'coef', 'lower', 'upper'])
 
 
-@make_transformable
 def event_study_plot(spec: Union[StaggeredDiDSpec, EventStudySpec], 
                     confidence_level: float = 0.95,
                     figsize: tuple = (12, 8),
@@ -425,7 +422,6 @@ def create_did_plot(spec: DiDSpec,
     
     return fig
 
-@make_transformable
 def synthdid_plot(spec, output_config: Optional[OutputConfig] = None, **kwargs) -> plt.Figure:
     """
     Create a synthetic difference-in-differences plot.
@@ -449,7 +445,6 @@ def synthdid_plot(spec, output_config: Optional[OutputConfig] = None, **kwargs) 
     return fig
 
 
-@make_transformable
 def callaway_santanna_summary_table(spec: StaggeredDiDSpec) -> pd.DataFrame:
     """
     Create a comprehensive summary table for Callaway & Sant'Anna results.
@@ -476,7 +471,6 @@ def callaway_santanna_summary_table(spec: StaggeredDiDSpec) -> pd.DataFrame:
     return summary_table
 
 
-@make_transformable
 def callaway_santanna_group_event_plot(
     spec: StaggeredDiDSpec,
     figsize: tuple = (15, 10),
@@ -524,7 +518,6 @@ def callaway_santanna_group_event_plot(
     return fig
 
 
-@make_transformable
 def callaway_santanna_comprehensive_results(spec: StaggeredDiDSpec) -> str:
     """
     Generate simplified results summary for Callaway & Sant'Anna estimation.
@@ -608,7 +601,6 @@ def callaway_santanna_comprehensive_results(spec: StaggeredDiDSpec) -> str:
     return buffer.getvalue()
 
 
-@make_transformable  
 def callaway_santana_event_study_plot(
     spec: StaggeredDiDSpec,
     figsize: tuple = (16, 12),
@@ -670,7 +662,6 @@ def callaway_santana_event_study_plot(
     fig.tight_layout()
     return fig
 
-@make_transformable
 def hainmueller_synth_effect_plot(spec, save_path: Optional[str] = None, 
                           figsize: tuple = (12, 8), **kwargs) -> plt.Figure:
     """
@@ -699,7 +690,6 @@ def hainmueller_synth_effect_plot(spec, save_path: Optional[str] = None,
 
     return fig
 
-@make_transformable
 def hainmueller_synth_validity_plot(spec, save_path: Optional[str] = None, 
                           figsize: tuple = (12, 8), **kwargs) -> plt.Figure:
     """
@@ -729,7 +719,6 @@ def hainmueller_synth_validity_plot(spec, save_path: Optional[str] = None,
     return fig
 
 
-@make_transformable
 def plot_balance_coefficients(spec, **kwargs) -> plt.Figure:
     """
     Create horizontal error bar plot showing standardized coefficients for balance tests.
@@ -956,7 +945,6 @@ def _plot_uplift_curve_imbalanced(y_true, uplift_scores, treatment, ax=None, **k
         return _plot_uplift_curve_native(y_true, uplift_scores, treatment, ax, **kwargs)
 
 
-@make_transformable
 def uplift_curve_plot_adaptive(spec: UpliftSpec, **kwargs) -> plt.Figure:
     """
     Create adaptive uplift curve plot that handles both balanced and imbalanced datasets.
@@ -998,7 +986,6 @@ def uplift_curve_plot_adaptive(spec: UpliftSpec, **kwargs) -> plt.Figure:
     return fig
 
 
-@make_transformable
 def plot_estimation_result(
     result: EstimationResult,
     *,

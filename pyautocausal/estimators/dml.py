@@ -18,7 +18,6 @@ from sklearn.preprocessing import StandardScaler
 from pyautocausal.core.results import EffectEstimate, EstimationResult, InferenceStatus
 from pyautocausal.core.schema import DatasetSchema
 from pyautocausal.core.spec import CausalSpec
-from pyautocausal.persistence.parameter_mapper import make_transformable
 
 from ._helpers import legacy_spec_to_causal_spec, outcome_forest, positive_probability
 
@@ -126,7 +125,6 @@ class AIPWBinaryEstimator:
         )
 
 
-@make_transformable
 def fit_double_ml_binary(spec):
     """Cross-fitted AIPW ATE for binary treatment and outcome."""
     if isinstance(spec, CausalSpec):

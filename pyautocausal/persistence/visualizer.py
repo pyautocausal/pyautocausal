@@ -29,18 +29,19 @@ def get_node_style(node) -> str:
     return style_format.format(node_id="{node_id}", fill_color=fill_color, stroke_color=stroke_color)
 
 def is_decision_node(node) -> bool:
-    """Check if a node is a decision node"""
-    # Check if the node is an instance of DecisionNode
+    """Check if a node is a decision or router branching node."""
     if hasattr(node, '__class__') and hasattr(node.__class__, '__name__'):
-        if node.__class__.__name__ == 'DecisionNode':
+        if node.__class__.__name__ in ('DecisionNode', 'RouterNode'):
             return True
-    
-    # Also check for duck typing - if it has the key attributes of a decision node
+
     if (hasattr(node, '_ewt_nodes') and 
         hasattr(node, '_ewf_nodes') and 
         hasattr(node, 'condition_satisfied')):
         return True
-    
+
+    if hasattr(node, '_route_nodes') and hasattr(node, 'select_route'):
+        return True
+
     return False
 
 def visualize_graph(graph, save_path = None):
@@ -57,6 +58,10 @@ def visualize_graph(graph, save_path = None):
     Returns:
         None
     """
+    # Support passing a RunResult directly
+    if hasattr(graph, "graph") and getattr(graph, "graph") is not None and not hasattr(graph, "nodes"):
+        graph = graph.graph
+
     # Validate input
     if len(graph) == 0:
         raise ValueError("Graph is empty")
@@ -98,12 +103,16 @@ def visualize_graph(graph, save_path = None):
     for src, dst in graph.edges():
         edge_label = ""
         
-        # Check if it's a decision node with execute-when-true/false edges
+        # Check if it's a decision or router node with labeled edges
         if is_decision_node(src):
             if hasattr(src, '_ewt_nodes') and dst in src._ewt_nodes:
                 edge_label = "|True|"
             elif hasattr(src, '_ewf_nodes') and dst in src._ewf_nodes:
                 edge_label = "|False|"
+            elif hasattr(src, 'routes_for'):
+                routes = src.routes_for(dst)
+                if routes:
+                    edge_label = f"|{', '.join(str(r) for r in routes)}|"
         
         mermaid_lines.append(f"    {node_ids[src]} -->{edge_label} {node_ids[dst]}")
     
@@ -179,7 +188,7 @@ def visualize_graph(graph, save_path = None):
             save_path = file_path + '.md'
             logger.info(f"Changed save path to {save_path} to ensure markdown format")
                 # Write to markdown file
-        with open(save_path, 'w') as f:
+        with open(save_path, 'w', encoding='utf-8') as f:
             f.write(markdown_content)
         
         logger.info(f"Graph visualization saved as markdown to {save_path}")

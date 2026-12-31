@@ -16,7 +16,6 @@ from sklearn.preprocessing import StandardScaler
 
 from pyautocausal.core.results import EffectEstimate, EstimationResult, InferenceStatus
 from pyautocausal.core.spec import CausalSpec
-from pyautocausal.persistence.parameter_mapper import make_transformable
 
 from ._helpers import legacy_spec_to_causal_spec, outcome_forest, positive_probability
 
@@ -182,7 +181,6 @@ def _store_uplift_legacy(spec, result: EstimationResult):
     return spec
 
 
-@make_transformable
 def fit_s_learner(spec):
     """Experimental S-learner; point predictions only (ATE inference unavailable)."""
     if isinstance(spec, CausalSpec):
@@ -191,7 +189,6 @@ def fit_s_learner(spec):
     return _store_uplift_legacy(spec, SLearnerEstimator().fit(cspec))
 
 
-@make_transformable
 def fit_t_learner(spec):
     """Experimental T-learner; retains natural outcome class probabilities."""
     if isinstance(spec, CausalSpec):
@@ -200,7 +197,6 @@ def fit_t_learner(spec):
     return _store_uplift_legacy(spec, TLearnerEstimator().fit(cspec))
 
 
-@make_transformable
 def fit_x_learner(spec):
     """Experimental X-learner (Kunzel et al.); no causal interval is claimed."""
     if isinstance(spec, CausalSpec):

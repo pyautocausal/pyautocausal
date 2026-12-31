@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 import os
 
-from pyautocausal.pipelines.example_graph import create_cross_sectional_graph, create_panel_graph
+from pyautocausal.pipelines import create_cross_sectional_graph, create_panel_graph
 from tests.utils.mock_data import generate_mock_data
 
 

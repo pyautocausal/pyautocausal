@@ -16,11 +16,11 @@ def main():
     parser.add_argument('--mode', choices=['base', 'all'], required=True)
     args = parser.parse_args()
     assert 'site-packages' in str(Path(pyautocausal.__file__).resolve()), pyautocausal.__file__
-    assert pyautocausal.__version__ == '0.1.2'
-    for name in datasets.__all__:
-        assert not getattr(datasets, name).empty
-    assert datasets.minimum_wage.shape == (2500, 5)
-    assert 'country' in datasets.PENN.columns
+    assert pyautocausal.__version__ == '0.2.0'
+    for name in datasets.list_datasets():
+        assert not datasets.load_dataset(name).empty
+    assert datasets.load_minimum_wage().shape == (2500, 5)
+    assert 'country' in datasets.load_penn().columns
     from pyautocausal.pipelines.library.specifications import create_cross_sectional_specification
     from pyautocausal.pipelines.library.estimators import fit_ols
     frame = pd.DataFrame({'treat': [0, 0, 1, 1], 'y': [1., 2., 11., 12.]})
@@ -49,6 +49,7 @@ def main():
         else:
             assert importlib.util.find_spec('doubleml') is None
             assert importlib.util.find_spec('nbconvert') is None
+            assert importlib.util.find_spec('nbformat') is None
             from pyautocausal.estimators.dml import double_ml_estimation
             try:
                 double_ml_estimation(pd.DataFrame())
@@ -56,6 +57,16 @@ def main():
                 assert 'pyautocausal[doubleml]' in str(exc)
             else:
                 raise AssertionError('Missing extra must produce an actionable error')
+            from pyautocausal.persistence.notebook_export import NotebookExporter
+            try:
+                NotebookExporter(graph).export_notebook(Path(directory) / 'nope.ipynb')
+            except ImportError as exc:
+                assert 'pyautocausal[notebooks]' in str(exc)
+            else:
+                raise AssertionError('Missing notebooks extra must produce an actionable error')
+            # Headless export works without nbformat/nbconvert
+            pyautocausal.export_outputs(graph, output_path=Path(directory) / 'headless', headless=True)
+            assert (Path(directory) / 'headless' / 'execution_report.json').exists()
     print(f'Installed {args.mode} wheel smoke checks passed: {pyautocausal.__file__}')
 
 

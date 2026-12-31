@@ -36,8 +36,8 @@ def test_exported_public_estimate_matches_run_with_explicit_controls(tmp_path):
     context = RunContext(metadata={'control_cols': ['x']})
     graph = ExecutableGraph().configure_runtime(output_path=tmp_path, run_context=context)
     graph.create_input_node('data', pd.DataFrame)
-    graph.create_node('specification', create_cross_sectional_specification.get_function(), ['data'])
-    graph.create_node('fit', fit_ols.get_function(), ['specification'])
+    graph.create_node('specification', create_cross_sectional_specification, ['data'])
+    graph.create_node('fit', fit_ols, ['specification'])
     graph.create_node('estimate', treatment_estimate, ['fit'], save_node=True)
     graph.fit(data=frame)
     path = tmp_path / 'analysis.ipynb'
@@ -103,9 +103,8 @@ def test_compact_export_keeps_execution_diagnostics_and_descriptions(tmp_path):
     assert any('A documented result for the reader.' in cell.source
                for cell in notebook.cells if cell.cell_type == 'markdown')
     assert notebook.metadata.pyautocausal['nodes']['answer']['state'] == 'completed'
-    yaml_path = graph.to_yaml(tmp_path / 'graph.yaml')
-    restored = ExecutableGraph.from_yaml(yaml_path)
-    assert restored.get('answer').node_description == graph.get('answer').node_description
+    cloned = graph.clone()
+    assert cloned.get('answer').node_description == graph.get('answer').node_description
 
 
 def test_notebook_missing_extra_has_install_instruction(tmp_path, monkeypatch):

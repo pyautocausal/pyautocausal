@@ -4,7 +4,6 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-from pyautocausal.persistence.parameter_mapper import make_transformable
 from pyautocausal._backends.synthdid.utils import panel_matrices
 
 @dataclass
@@ -173,7 +172,6 @@ def validate_and_prepare_data(
     return cleaned_data, control_cols
 
 
-@make_transformable
 def create_uplift_specification(
     data: pd.DataFrame,
     outcome_col: str = 'y',
@@ -222,7 +220,6 @@ def create_uplift_specification(
     )
 
 
-@make_transformable
 def create_cross_sectional_specification(
     data: pd.DataFrame, 
     outcome_col: str = 'y', 
@@ -303,7 +300,6 @@ def _generated_column_name(data, preferred):
     return name
 
 
-@make_transformable
 def create_did_specification(
     data: pd.DataFrame, 
     outcome_col: str = 'y', 
@@ -430,7 +426,6 @@ def _validate_adoption(data, unit_col, time_col, treatment_col):
         raise ValueError("Every treated unit must have an observed pre-treatment period")
 
 
-@make_transformable
 def create_event_study_specification(
     data: pd.DataFrame, 
     outcome_col: str = 'y', 
@@ -561,7 +556,6 @@ def create_event_study_specification(
     )
 
 
-@make_transformable
 def create_staggered_did_specification(
     data: pd.DataFrame, 
     outcome_col: str = 'y', 
@@ -660,7 +654,6 @@ def create_staggered_did_specification(
     )
 
 
-@make_transformable
 def create_synthdid_specification(
     data: pd.DataFrame, 
     outcome_col: str = 'y', 

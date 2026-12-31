@@ -44,7 +44,11 @@ def graph_execution_report(graph):
         'schema_version': 1,
         'python_version': platform.python_version(),
         'package_versions': packages,
-        'run_context': _safe(graph.run_context.metadata) if graph.run_context else {},
+        'run_context': (
+            _safe(graph.run_context.as_dict())
+            if graph.run_context is not None and hasattr(graph.run_context, 'as_dict')
+            else (_safe(graph.run_context.metadata) if graph.run_context else {})
+        ),
         'diagnostic_nonfinite_policy': 'non-finite diagnostics are null',
         'nodes': {},
     }

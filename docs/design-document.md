@@ -9,9 +9,11 @@ This document describes version 0.1.2. The project combines a reusable graph exe
 | `ExecutableGraph` | Input binding, conditional execution, joining and composition, reset and execution diagnostics. | [orchestration/graph.py](../pyautocausal/orchestration/graph.py) |
 | Input, action and decision nodes | Type-check external values, call functions and track execution state. | [orchestration/nodes.py](../pyautocausal/orchestration/nodes.py) |
 | `RunContext` | Supply per-run parameter values and metadata separately from graph structure. | [orchestration/run_context.py](../pyautocausal/orchestration/run_context.py) |
-| `AutoCleaner` and validators | Apply explicit cleaning rules and validate the retained design. | [data_cleaner_interface](../pyautocausal/data_cleaner_interface/) |
+| `DataPrepPipeline` & `AutoCleaner` | Apply explicit cleaning rules and validate the retained design. | [data](../pyautocausal/data/) |
+| Core contracts & registries | `DatasetSchema`, `CausalSpec`, `EstimationResult`, plugin registries. | [core](../pyautocausal/core/) |
+| Modular estimators & backends | Class-based estimators and isolated third-party backends. | [estimators](../pyautocausal/estimators/) |
 | Specifications and estimators | Construct model inputs, fit supported methods and attach model/inference results. | [pipelines/library](../pyautocausal/pipelines/library/) |
-| Pipeline builders | Assemble common cleaning, routing, estimation and output nodes. | [pipelines/example_graph](../pyautocausal/pipelines/example_graph/) |
+| Pipeline builders | Assemble common cleaning, routing, estimation and output nodes. | [pipelines](../pyautocausal/pipelines/) |
 | Persistence | Save values/figures, serialize graph definitions, generate notebooks and HTML. | [persistence](../pyautocausal/persistence/) |
 
 ## Public entry points and input contract

@@ -4,7 +4,6 @@ import numpy as np
 import nbformat
 from pyautocausal.persistence.notebook_export import NotebookExporter
 from pyautocausal.orchestration.graph import ExecutableGraph
-from pyautocausal.persistence.notebook_decorators import expose_in_notebook
 import os
 import tempfile
 
@@ -156,93 +155,42 @@ def test_topological_order(sample_graph, output_path):
 
 
 
-# Create a wrapper function that adapts parameter names
-@expose_in_notebook(
-    target_function=complex_statistical_function,
-    arg_mapping={'data': 'df', 'significance': 'alpha'}
-)
-def stats_wrapper(data, significance=0.05):
-    """Wrapper for complex_statistical_function that adapts parameter names."""
-    return complex_statistical_function(df=data, alpha=significance)
-
-# Test that the wrapper function works and maintains its behavior
-def test_wrapper_execution():
-    """Test that the wrapper function executes correctly."""
-    # Create test data
-    test_data = pd.DataFrame({
-        'A': [1, 2, 3, 4, 5],
-        'B': [10, 20, 30, 40, 50]
-    })
-    
-    # Call the wrapper function
-    result = stats_wrapper(test_data, significance=0.01)
-    
-    # Check that we got expected output
-    assert isinstance(result, pd.DataFrame)
-    assert 'mean' in result.columns
-    assert 'std' in result.columns
-    assert 'ci_lower' in result.columns
-    assert 'ci_upper' in result.columns
-
-
-# Test the notebook export functionality with the decorated function
 @pytest.fixture
-def sample_graph_with_wrapper(tmp_path):
-    """Create a sample graph with a wrapper function."""
-    # Create a test DataFrame
+def sample_graph_with_explicit_binding(tmp_path):
+    """Create a sample graph using explicit predecessor argument bindings."""
     def create_data() -> pd.DataFrame:
         return pd.DataFrame({
             'A': [1, 2, 3, 4, 5],
             'B': [10, 20, 30, 40, 50]
         })
-    
-    # Build a simple graph
+
     graph = (ExecutableGraph()
              .configure_runtime(output_path=tmp_path)
-             .create_node(
-                 "data",
-                 create_data,
-             )
+             .create_node("data", create_data)
              .create_node(
                  "stats_processor",
-                 stats_wrapper,
-                 predecessors=["data"],
-             )
-    )
-    
-    # Execute the graph
+                 complex_statistical_function,
+                 predecessors={"df": "data"},
+             ))
     graph.execute_graph()
     return graph
-    
 
-def test_notebook_export_with_wrapper(sample_graph_with_wrapper, tmp_path):
-    """Test that the notebook exporter correctly handles decorated wrapper functions."""
-    # Export the notebook
+
+def test_notebook_export_with_explicit_binding(sample_graph_with_explicit_binding, tmp_path):
+    """Test that notebook export replays explicit predecessor bindings directly."""
     notebook_path = os.path.join(tmp_path, "test_notebook.ipynb")
-    exporter = NotebookExporter(sample_graph_with_wrapper)
+    exporter = NotebookExporter(sample_graph_with_explicit_binding)
     exporter.export_notebook(notebook_path)
-    
-    # Verify the notebook exists
+
     assert os.path.exists(notebook_path)
-    
-    # Read the notebook
     with open(notebook_path, 'r') as f:
         notebook = nbformat.read(f, as_version=4)
-    
-    # Look for key indicators that our wrapper was properly processed
-    found_target_function = False
-    unnecessary_import_statement = False
-    
-    for cell in notebook.cells:
-        if cell.cell_type == 'code':
-            if 'complex_statistical_function' in cell.source:
-                found_target_function = True
-                if "from test_notebook_export" in cell.source:
-                    unnecessary_import_statement = True
-    
-    # Verify we found all the expected elements
+
+    found_target_function = any(
+        cell.cell_type == 'code' and 'complex_statistical_function' in cell.source
+        for cell in notebook.cells
+    )
     assert found_target_function, "Target function not found in notebook"
-    assert not unnecessary_import_statement, "Unnecessary import statement found in notebook"
 
 
 def test_notebook_export_with_static_method(one_node_graph_with_static_method, tmp_path):
