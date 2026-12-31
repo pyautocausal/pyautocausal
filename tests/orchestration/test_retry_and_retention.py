@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import gc
+import math
 import weakref
 from typing import Any, List, Tuple
 
+import pandas as pd
 import pytest
 
 from pyautocausal import (
@@ -42,16 +44,43 @@ class TestRetryPolicyValidation:
             RetryPolicy(max_attempts=True)  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="backoff_seconds"):
             RetryPolicy(backoff_seconds=-1.0)
+        with pytest.raises(ValueError, match="backoff_seconds"):
+            RetryPolicy(backoff_seconds=float("nan"))
+        with pytest.raises(ValueError, match="backoff_seconds"):
+            RetryPolicy(backoff_seconds=float("inf"))
+        with pytest.raises(TypeError, match="backoff_seconds"):
+            RetryPolicy(backoff_seconds=True)  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="backoff_multiplier"):
             RetryPolicy(backoff_multiplier=0.5)
+        with pytest.raises(ValueError, match="backoff_multiplier"):
+            RetryPolicy(backoff_multiplier=math.nan)
         with pytest.raises(ValueError, match="max_backoff_seconds"):
             RetryPolicy(max_backoff_seconds=-0.1)
+        with pytest.raises(ValueError, match="max_backoff_seconds"):
+            RetryPolicy(max_backoff_seconds=math.inf)
         with pytest.raises(TypeError, match="retry_on"):
             RetryPolicy(retry_on=[RuntimeError])  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="retry_on"):
+            RetryPolicy(retry_on=(KeyboardInterrupt,))  # type: ignore[arg-type]
         with pytest.raises(TypeError, match="retry_if"):
             RetryPolicy(retry_if="not-callable")  # type: ignore[arg-type]
         with pytest.raises(TypeError, match="sleep_fn"):
             RetryPolicy(sleep_fn=None)  # type: ignore[arg-type]
+
+    def test_delay_for_attempt_handles_large_exponents_without_overflow(self):
+        zero_policy = RetryPolicy(max_attempts=5000, backoff_seconds=0.0, backoff_multiplier=2.0)
+        assert zero_policy.delay_for_attempt(2000) == 0.0
+
+        capped_policy = RetryPolicy(
+            max_attempts=5000,
+            backoff_seconds=1.0,
+            backoff_multiplier=2.0,
+            max_backoff_seconds=60.0,
+        )
+        assert capped_policy.delay_for_attempt(2000) == 60.0
+
+        with pytest.raises(ValueError, match="attempt"):
+            capped_policy.delay_for_attempt(0)
 
     def test_node_rejects_non_retry_policy(self):
         graph = ExecutableGraph()
@@ -293,6 +322,97 @@ class TestNodeRetries:
         assert g.get("step").result_released is False
         assert g.get("val").result_released is False
 
+    def test_decision_and_router_nodes_retry_on_raw_exception(self):
+        decision_attempts = {"n": 0}
+        router_attempts = {"n": 0}
+        seen_retry_types: List[Tuple[str, type]] = []
+
+        class Recorder(BaseExecutionHook):
+            def on_node_retry(self, graph, node, attempt, error, delay):
+                seen_retry_types.append((node.name, type(error)))
+
+        def flaky_condition(x: int) -> bool:
+            decision_attempts["n"] += 1
+            if decision_attempts["n"] == 1:
+                raise _TransientError("decision transient", transient=True)
+            return x > 0
+
+        def flaky_selector(x: int) -> str:
+            router_attempts["n"] += 1
+            if router_attempts["n"] == 1:
+                raise _TransientError("router transient", transient=True)
+            return "pos" if x > 0 else "neg"
+
+        policy = RetryPolicy(
+            max_attempts=3,
+            retry_on=(_TransientError,),
+            retry_if=lambda exc: getattr(exc, "transient", False),
+            sleep_fn=lambda _: None,
+        )
+
+        g = ExecutableGraph()
+        g.create_input_node("x")
+        g.create_decision_node("decide", flaky_condition, predecessors=["x"], retry_policy=policy)
+        g.create_router_node("route", flaky_selector, predecessors=["decide"], retry_policy=policy)
+        g.create_node("pos_branch", lambda x: x + 1, predecessors=["route"])
+        g.create_node("neg_branch", lambda x: x - 1, predecessors=["route"])
+        g.create_node("unused", lambda x: 0, predecessors=["decide"])
+        g.when_true("decide", "route")
+        g.when_false("decide", "unused")
+        g.when_route("route", "pos", "pos_branch")
+        g.when_route("route", "neg", "neg_branch")
+        g.add_hook(Recorder())
+
+        result = g.run(x=7)
+        assert result.get("pos_branch") == 8
+        assert result.state("neg_branch") == NodeState.PASSED
+        assert result.state("unused") == NodeState.PASSED
+        assert seen_retry_types == [
+            ("decide", _TransientError),
+            ("route", _TransientError),
+        ]
+        assert result.graph.get("decide").retry_count == 1
+        assert result.graph.get("route").retry_count == 1
+
+    def test_retry_policy_and_sleep_failures_record_node_error(self):
+        def broken_retry_if(_exc: Exception) -> bool:
+            raise KeyError("bad predicate")
+
+        g1 = ExecutableGraph()
+        g1.create_node(
+            "pred_fail",
+            lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+            retry_policy=RetryPolicy(max_attempts=3, retry_if=broken_retry_if),
+        )
+        with pytest.raises(KeyError, match="bad predicate"):
+            g1.fit()
+        assert g1.get("pred_fail").state == NodeState.FAILED
+        assert g1.get("pred_fail").error == {
+            "type": "KeyError",
+            "message": "'bad predicate'",
+            "phase": "retry_policy",
+        }
+        assert g1.execution_report()["nodes"]["pred_fail"]["error"]["phase"] == "retry_policy"
+
+        def broken_sleep(_delay: float) -> None:
+            raise OSError("sleep interrupted")
+
+        g2 = ExecutableGraph()
+        g2.create_node(
+            "sleep_fail",
+            lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+            retry_policy=RetryPolicy(max_attempts=3, backoff_seconds=0.5, sleep_fn=broken_sleep),
+        )
+        with pytest.raises(OSError, match="sleep interrupted"):
+            g2.fit()
+        assert g2.get("sleep_fail").state == NodeState.FAILED
+        assert g2.get("sleep_fail").error == {
+            "type": "OSError",
+            "message": "sleep interrupted",
+            "phase": "retry_sleep",
+        }
+        assert g2.execution_report()["nodes"]["sleep_fail"]["error"]["phase"] == "retry_sleep"
+
 
 class TestRetainResultEviction:
     def test_evicts_large_payload_mid_graph_after_consumers_complete(self):
@@ -466,7 +586,6 @@ class TestRetainResultEviction:
 
     def test_real_panel_dataset_end_to_end_with_retry_and_eviction(self, minimum_wage_data, tmp_path):
         """Exercise RetryPolicy + retain_result=False on the bundled mpdta panel dataset."""
-        import pandas as pd
         from pyautocausal import create_panel_graph
 
         attempts = {"count": 0}

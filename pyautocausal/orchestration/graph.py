@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import inspect
 import logging
 import warnings
@@ -372,6 +373,22 @@ class ExecutableGraph:
                     node.output_to_save = None
                     node._evict_forwarded = False
 
+    def _dispatch_node_retry(
+        self,
+        node: "Node",
+        attempt: int,
+        retry_error: Exception,
+        delay: float,
+    ) -> None:
+        """Notify registered hooks that ``node`` is about to be retried."""
+        for hook in self._hooks:
+            hook_fn = getattr(hook, "on_node_retry", None)
+            if hook_fn is not None:
+                try:
+                    hook_fn(self, node, attempt, retry_error, delay)
+                except Exception:
+                    self.logger.exception("ExecutionHook.on_node_retry failed")
+
     def execute_graph(self) -> "ExecutableGraph":
         """Execute ready nodes deterministically until every node is terminal."""
         from .nodes import _BranchingNode
@@ -392,16 +409,7 @@ class ExecutableGraph:
                 for hook in self._hooks:
                     hook.on_node_start(self, ready)
 
-                def _on_retry(attempt: int, retry_error: Exception, delay: float) -> None:
-                    for hook in self._hooks:
-                        hook_fn = getattr(hook, "on_node_retry", None)
-                        if hook_fn is not None:
-                            try:
-                                hook_fn(self, ready, attempt, retry_error, delay)
-                            except Exception:
-                                self.logger.exception("ExecutionHook.on_node_retry failed")
-
-                ready.execute(on_retry=_on_retry)
+                ready.execute(on_retry=functools.partial(self._dispatch_node_retry, ready))
                 if isinstance(ready, _BranchingNode):
                     ready._evict_forwarded = any(
                         pred.is_completed()

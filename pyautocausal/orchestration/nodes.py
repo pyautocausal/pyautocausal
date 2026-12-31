@@ -265,6 +265,10 @@ class Node:
         except Exception:
             return None
 
+    def _unwrap_retry_exception(self, error: Exception) -> Exception:
+        """Return the exception evaluated by RetryPolicy and passed to on_node_retry."""
+        return error
+
     def execute(
         self,
         on_retry: Optional[Callable[[int, Exception, float], None]] = None,
@@ -285,24 +289,35 @@ class Node:
             except Exception as e:
                 should_retry = False
                 delay = 0.0
+                retry_error = self._unwrap_retry_exception(e)
                 if policy is not None:
                     try:
-                        should_retry = policy.should_retry(e, attempt)
+                        should_retry = policy.should_retry(retry_error, attempt)
                         if should_retry:
                             delay = policy.delay_for_attempt(attempt)
-                    except Exception:
+                    except Exception as policy_err:
                         self.mark_failed()
+                        self.error = {
+                            "type": type(policy_err).__name__,
+                            "message": str(policy_err),
+                            "phase": "retry_policy",
+                        }
                         raise
 
                 if should_retry:
                     self.retry_count += 1
                     if on_retry is not None:
-                        on_retry(attempt, e, delay)
+                        on_retry(attempt, retry_error, delay)
                     if delay > 0:
                         try:
                             policy.sleep_fn(delay)
-                        except BaseException:
+                        except BaseException as sleep_err:
                             self.mark_failed()
+                            self.error = {
+                                "type": type(sleep_err).__name__,
+                                "message": str(sleep_err),
+                                "phase": "retry_sleep",
+                            }
                             raise
                     continue
 
@@ -394,6 +409,12 @@ class _BranchingNode(Node):
             retain_result=retain_result,
         )
         self._evict_forwarded = False
+
+    def _unwrap_retry_exception(self, error: Exception) -> Exception:
+        """Expose the raw condition/selector exception to RetryPolicy and on_node_retry."""
+        if isinstance(error, ValueError) and isinstance(error.__cause__, Exception):
+            return error.__cause__
+        return error
 
     def _is_node_unreachable(self, node: Node) -> bool:
         preds = list(self.graph.predecessors(node))
@@ -515,16 +536,16 @@ class DecisionNode(_BranchingNode):
                 self.condition, predecessor_outputs
             )
             condition_result = self.condition(**arguments)
-            if not isinstance(condition_result, (bool, np.bool_)):
-                raise ValueError(
-                    f"Condition for node {self.name} returned a non-boolean value: "
-                    f"{condition_result}"
-                )
-            return bool(condition_result)
         except Exception as e:
             raise ValueError(
                 f"Error evaluating condition for node {self.name}: {e}"
             ) from e
+        if not isinstance(condition_result, (bool, np.bool_)):
+            raise ValueError(
+                f"Condition for node {self.name} returned a non-boolean value: "
+                f"{condition_result}"
+            )
+        return bool(condition_result)
 
     def get_result_value(self) -> Any:
         """Return the boolean decision outcome for this DecisionNode."""
