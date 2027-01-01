@@ -320,3 +320,132 @@ def test_notebook_rejects_nonexistent_local_datetimes_instead_of_changing_them(t
         with pytest.raises(ValueError, match='Nonexistent or inconsistent local datetime'):
             NotebookExporter(graph).export_notebook(tmp_path / 'nonexistent.ipynb')
         assert graph.run_context is context
+
+
+def test_notebook_unwraps_portable_partial_with_dataclass_and_renders_estimation_result(tmp_path):
+    from functools import partial
+    from pyautocausal import CausalSpec, DatasetSchema, export_outputs
+    from pyautocausal.core.results import EffectEstimate, EstimationResult, InferenceStatus
+    from pyautocausal.estimators.ols import OLSEstimator
+
+    def fit_with_schema(df: pd.DataFrame, *, schema: DatasetSchema) -> EstimationResult:
+        spec = CausalSpec(data=df, schema=schema, design="cross_sectional")
+        return OLSEstimator().fit(spec)
+
+    # Register as portable via pyautocausal-style top-level partial using built-in OLS
+    rng = np.random.default_rng(7)
+    t = np.tile([0, 1], 40)
+    x = rng.normal(size=80)
+    df = pd.DataFrame({"y": 1.0 + 4.5 * t + 0.8 * x, "t": t, "x": x, "u": np.arange(80)})
+    schema = DatasetSchema(outcome="y", treatment="t", controls=("x",), unit="u")
+
+    graph = ExecutableGraph().configure_runtime(
+        run_context=RunContext({"workflow": "demo_ols", "outcome_col": "y", "treatment_col": "t"})
+    )
+    graph.create_input_node("df", pd.DataFrame)
+    graph.create_node("fit", partial(fit_with_schema, schema=schema), {"df": "df"})
+    graph.fit(df=df)
+
+    export_outputs(graph, df=df, output_path=tmp_path, include_notebook=True, include_html=True)
+
+    nb = nbformat.read(tmp_path / "pipeline_execution.ipynb", as_version=4)
+    html = (tmp_path / "pipeline_execution.html").read_text(encoding="utf-8")
+
+    # Executive summary appears near the top with the effect estimate
+    assert any("## Executive Summary" in cell.source for cell in nb.cells[:3])
+    assert "4.5000" in html
+    assert "DatasetSchema(" in "\n".join(c.source for c in nb.cells if c.cell_type == "code")
+
+    # Replay via plain Python exec from tmp_path so relative parquet path resolves
+    import os
+    old_cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        _, ns = _execute_export(tmp_path / "pipeline_execution.ipynb")
+    finally:
+        os.chdir(old_cwd)
+    assert isinstance(ns["fit_output"], EstimationResult)
+    assert abs(ns["fit_output"].primary_effect.estimate - 4.5) < 1e-8
+    assert "4.5000" in ns["fit_output"].to_markdown()
+    assert "4.5000" in ns["fit_output"]._repr_html_()
+
+
+def test_export_outputs_without_root_input_node_and_with_portable_packages(tmp_path, monkeypatch):
+    import types
+    from functools import partial
+    from pyautocausal import export_outputs
+
+    mod_name = "custom_portable_pkg.steps"
+    pkg = types.ModuleType("custom_portable_pkg")
+    submod = types.ModuleType(mod_name)
+
+    def produce(scale: int = 1) -> int:
+        return 7 * scale
+
+    produce.__module__ = mod_name
+    submod.produce = produce  # type: ignore[attr-defined]
+    pkg.steps = submod  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "custom_portable_pkg", pkg)
+    monkeypatch.setitem(sys.modules, mod_name, submod)
+
+    graph = ExecutableGraph().configure_runtime()
+    graph.create_node("source", partial(produce, scale=3), display_function=print)
+    graph.execute_graph()
+
+    # No df or data_path required when graph has no root InputNode
+    export_outputs(
+        graph,
+        output_path=tmp_path,
+        include_notebook=True,
+        include_html=False,
+        portable_packages=("pyautocausal", "custom_portable_pkg"),
+    )
+    nb = nbformat.read(tmp_path / "pipeline_execution.ipynb", as_version=4)
+    full_code = "\n".join(c.source for c in nb.cells if c.cell_type == "code")
+    assert f"from {mod_name} import produce as _source_implementation" in full_code
+    assert "def source_function" not in full_code
+    _, ns = _execute_export(tmp_path / "pipeline_execution.ipynb")
+    assert ns["source_output"] == 21
+
+
+def test_export_outputs_handles_lossless_parquet_dtype_coercions(tmp_path):
+    from pyautocausal import export_outputs
+
+    df = pd.DataFrame(
+        {
+            "label": pd.Series(["a", "b", "c"], dtype="string[pyarrow]"),
+            "ts": pd.date_range("2025-01-01", periods=3, freq="D").as_unit("s"),
+            "cat_int": pd.Categorical([1, 2, 1]),
+            "y": [1.0, 2.0, 3.0],
+        }
+    )
+    graph = ExecutableGraph().create_input_node("data", pd.DataFrame)
+    graph.create_node("total", lambda data: float(data["y"].sum()), ["data"], display_function=print)
+    graph.fit(data=df)
+
+    export_outputs(graph, df=df, output_path=tmp_path, include_notebook=True, include_html=True)
+    html = (tmp_path / "pipeline_execution.html").read_text(encoding="utf-8")
+    assert "<pre>6.0\n</pre>" in html
+
+
+def test_provenance_deduplicates_identical_transformations_across_nodes():
+    from pyautocausal import CausalSpec, DatasetSchema
+    from pyautocausal.estimators.ols import OLSEstimator
+
+    df = pd.DataFrame({"y": [1.0, 2.0, 3.0, 4.0], "t": [0, 1, 0, 1], "u": [1, 2, 3, 4]})
+    df.attrs["time_period_mapping"] = [{"raw": f"p{i}", "encoded": i} for i in range(50)]
+    schema = DatasetSchema(outcome="y", treatment="t", unit="u")
+
+    graph = ExecutableGraph().create_input_node("data", pd.DataFrame)
+    graph.create_node(
+        "spec_node",
+        lambda data: CausalSpec(data=data, schema=schema, design="cross_sectional"),
+        ["data"],
+    )
+    graph.create_node("fit_node", lambda spec_node: OLSEstimator().fit(spec_node), ["spec_node"])
+    graph.fit(data=df)
+
+    report = graph.execution_report()
+    assert isinstance(report["nodes"]["data"]["analysis"]["transformations"]["time_period_mapping"], list)
+    assert report["nodes"]["spec_node"]["analysis"]["transformations"] == {"same_as": "data"}
+    assert report["nodes"]["fit_node"]["analysis"]["transformations"] == {"same_as": "data"}

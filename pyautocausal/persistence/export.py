@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Optional, Tuple, Union
+from typing import Optional, Sequence, Tuple, Union
 
 import pandas as pd
 
@@ -41,6 +41,7 @@ def export_outputs(
     include_notebook: bool = True,
     include_html: bool = True,
     sink: Optional[ArtifactSink] = None,
+    portable_packages: Sequence[str] = ("pyautocausal",),
 ) -> Optional[Path]:
     """Export execution diagnostics, graph visualization, and optional notebook/HTML reports.
 
@@ -64,7 +65,12 @@ def export_outputs(
 
     if data_path is not None and df is not None:
         raise ValueError("Only one of data_path or df should be provided, not both")
-    if include_notebook and data_path is None and df is None:
+
+    has_completed_root_inputs = any(
+        node.is_completed() and not list(graph.predecessors(node))
+        for node in graph.input_nodes.values()
+    )
+    if include_notebook and has_completed_root_inputs and data_path is None and df is None:
         raise ValueError("Either data_path or df must be provided when exporting notebooks")
 
     if output_path is None and (include_notebook or sink is None or df is not None):
@@ -96,13 +102,32 @@ def export_outputs(
             df.to_csv(csv_path, index=False)
             parquet_path = Path(str(csv_path) + ".parquet")
             df.to_parquet(parquet_path)
+            round_tripped = pd.read_parquet(parquet_path)
             try:
-                pd.testing.assert_frame_equal(df, pd.read_parquet(parquet_path), check_exact=True)
+                pd.testing.assert_frame_equal(df, round_tripped, check_exact=True)
             except AssertionError as error:
-                raise ValueError(
-                    "DataFrame cannot be replayed faithfully from Parquet; "
-                    "use NotebookExporter with an explicit typed loader"
-                ) from error
+                # Allow lossless Parquet dtype coercions (e.g., string[pyarrow]->string,
+                # datetime64[s]->datetime64[ms], integer Categorical->int64) when values,
+                # nulls, columns, and index match identically.
+                try:
+                    pd.testing.assert_frame_equal(
+                        df,
+                        round_tripped,
+                        check_dtype=False,
+                        check_categorical=False,
+                        check_exact=False,
+                        rtol=0.0,
+                        atol=0.0,
+                    )
+                    logger.warning(
+                        "Parquet replay coerced DataFrame dtypes losslessly (%s); proceeding.",
+                        error,
+                    )
+                except AssertionError:
+                    raise ValueError(
+                        "DataFrame cannot be replayed faithfully from Parquet; "
+                        "use NotebookExporter with an explicit typed loader"
+                    ) from error
             resolved_data_path = parquet_path
             loading_function = "pd.read_parquet"
         elif data_path is not None:
@@ -147,18 +172,21 @@ def export_outputs(
             artifacts["visualization"] = str(md_visualization_path.relative_to(resolved_output))
 
         if include_notebook:
-            assert resolved_data_path is not None and resolved_output is not None
+            assert resolved_output is not None
             notebook_path = resolved_output / "pipeline_execution.ipynb"
             html_path = resolved_output / "pipeline_execution.html"
-            exporter = NotebookExporter(graph)
-            data_file_name = os.path.relpath(
-                resolved_data_path.resolve(), resolved_output
+            exporter = NotebookExporter(graph, portable_packages=portable_packages)
+            data_file_name = (
+                os.path.relpath(resolved_data_path.resolve(), resolved_output)
+                if resolved_data_path is not None
+                else None
             )
+            loader_for_nb = loading_function if resolved_data_path is not None else None
             report["export"]["stage"] = "notebook"
             exporter.export_notebook(
                 str(notebook_path),
                 data_path=data_file_name,
-                loading_function=loading_function,
+                loading_function=loader_for_nb,
                 compact=compact,
             )
             artifacts["notebook"] = notebook_path.name

@@ -7,16 +7,21 @@ from __future__ import annotations
 
 import ast
 import builtins
+import dataclasses
+from enum import Enum
+import functools
 import importlib
 import importlib.util
 import inspect
 import json
 import logging
-import textwrap
-from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+import textwrap
+from types import MappingProxyType
+from collections.abc import Mapping
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
+from ..core.results import EstimationResult, _fmt_number, _format_ci
 from ..orchestration.graph import ExecutableGraph
 from ..orchestration.nodes import DecisionNode, InputNode, Node, RouterNode, _BranchingNode
 from ..orchestration.run_result import RunResult
@@ -55,8 +60,126 @@ class NotebookExporter:
         self.portable_packages = tuple(portable_packages)
         self.nb = None
         self._var_names: Dict[str, str] = {}
+        self._imported_symbols: Dict[str, str] = {}
         self.needed_imports: set[str] = set()
         self.compact = False
+
+    def _register_portable_import(self, module: str, name: str, *, fallback_suffix: str = "") -> str:
+        """Import ``name`` from ``module``, using a clean name unless it collides."""
+        target = f"{module}.{name}"
+        existing = self._imported_symbols.get(name)
+        if existing is None:
+            self._imported_symbols[name] = target
+            self.needed_imports.add(f"from {module} import {name}")
+            return name
+        if existing == target:
+            return name
+        alias = f"_{fallback_suffix}_{name}" if fallback_suffix else f"_{module.replace('.', '_')}_{name}"
+        self._imported_symbols[alias] = target
+        self.needed_imports.add(f"from {module} import {name} as {alias}")
+        return alias
+
+    @staticmethod
+    def _unwrap_partial(func: Callable) -> Tuple[Callable, Tuple[Any, ...], Dict[str, Any]]:
+        """Unwrap single or nested ``functools.partial`` callables."""
+        args_parts: List[Tuple[Any, ...]] = []
+        kwargs: Dict[str, Any] = {}
+        base = func
+        while isinstance(base, functools.partial):
+            if base.args:
+                args_parts.append(base.args)
+            if base.keywords:
+                for k, v in base.keywords.items():
+                    kwargs.setdefault(k, v)
+            base = base.func
+        bound_args: Tuple[Any, ...] = ()
+        for part in reversed(args_parts):
+            bound_args = bound_args + part
+        return base, bound_args, kwargs
+
+    def _create_executive_summary(self, new_markdown_cell) -> None:
+        """Add a concise executive summary table of estimation results and warnings."""
+        effect_rows: List[str] = []
+        warnings_seen: List[str] = []
+        seen_warn_set: set[str] = set()
+
+        for node in self._get_topological_order():
+            if not node.is_completed() or getattr(node, "result_released", False):
+                continue
+            value = node.get_result_value()
+            if isinstance(value, EstimationResult):
+                eff = value.primary_effect
+                if eff is not None:
+                    label = eff.label or eff.estimand
+                    if eff.label and eff.label != eff.estimand:
+                        label = f"{eff.label} ({eff.estimand})"
+                    effect_rows.append(
+                        f"| `{node.name}` | `{value.method}` | {label} "
+                        f"| {_fmt_number(eff.estimate)} | {_fmt_number(eff.se)} "
+                        f"| {_format_ci(eff)} | {_fmt_number(eff.p_value, is_pvalue=True)} "
+                        f"| `{eff.inference_status.value}` |"
+                    )
+                node_warnings = value.diagnostics.get("warnings")
+                if isinstance(node_warnings, Sequence) and not isinstance(node_warnings, (str, bytes)):
+                    for w in node_warnings:
+                        ws = str(w)
+                        if ws not in seen_warn_set:
+                            seen_warn_set.add(ws)
+                            warnings_seen.append(f"`{node.name}`: {ws}")
+            elif isinstance(value, Mapping):
+                node_warnings = value.get("warnings")
+                if isinstance(node_warnings, Sequence) and not isinstance(node_warnings, (str, bytes)):
+                    for w in node_warnings:
+                        ws = str(w)
+                        if ws not in seen_warn_set:
+                            seen_warn_set.add(ws)
+                            warnings_seen.append(f"`{node.name}`: {ws}")
+
+        ctx_lines: List[str] = []
+        if self.graph.run_context is not None:
+            raw_ctx = (
+                self.graph.run_context.as_dict()
+                if hasattr(self.graph.run_context, "as_dict")
+                else getattr(self.graph.run_context, "metadata", {})
+            )
+            if isinstance(raw_ctx, Mapping):
+                for key in (
+                    "workflow",
+                    "outcome_col",
+                    "treatment_col",
+                    "unit_col",
+                    "time_col",
+                    "method",
+                    "estimand",
+                    "control_arm",
+                    "denominator_col",
+                    "cluster_col",
+                ):
+                    val = raw_ctx.get(key)
+                    if val is not None and val != "" and val != ():
+                        ctx_lines.append(f"`{key}`={val!r}")
+
+        if not effect_rows and not ctx_lines and not warnings_seen:
+            return
+
+        lines = ["## Executive Summary", ""]
+        if ctx_lines:
+            lines.append("**Configuration:** " + " · ".join(ctx_lines))
+            lines.append("")
+        if effect_rows:
+            lines.append(
+                "| Node | Method | Estimand | Estimate | SE | 95% CI | p-value | Status |"
+            )
+            lines.append("|---|---|---|---:|---:|---|---:|---|")
+            lines.extend(effect_rows)
+            lines.append("")
+        if warnings_seen:
+            lines.append("**Diagnostic Warnings:**")
+            for w in warnings_seen:
+                lines.append(f"- {w}")
+            lines.append("")
+
+        self.nb.cells.append(new_markdown_cell("\n".join(lines).rstrip()))
 
     def _get_topological_order(self) -> List[Node]:
         """Get a valid sequential order of nodes for the notebook."""
@@ -154,13 +277,35 @@ class NotebookExporter:
                         try:
                             if inspect.isclass(obj) or inspect.isfunction(obj) or callable(obj):
                                 self.needed_imports.add(f"from {obj_module} import {name}")
+                            else:
+                                self.needed_imports.add(f"from {module.__name__} import {name}")
                         except Exception:
                             self.needed_imports.add(f"import {obj_module}")
+                    elif getattr(module, "__name__", None):
+                        # Import module-level constants/globals referenced by inlined functions
+                        self.needed_imports.add(f"from {module.__name__} import {name}")
         except Exception as e:
             self.needed_imports.add(f"# Import analysis failed: {str(e)}")
 
+    def _portable_callable_name(self, func: Callable, node_name: str) -> Optional[str]:
+        """Return imported symbol name if ``func`` lives in a configured portable package."""
+        base_func, _, _ = self._unwrap_partial(func)
+        module = getattr(base_func, "__module__", "")
+        name = getattr(base_func, "__name__", "")
+        if not module or not name or not name.isidentifier() or not self._is_portable_module(module):
+            return None
+        try:
+            resolved = getattr(importlib.import_module(module), name, None)
+        except Exception:
+            return None
+        if resolved is base_func:
+            alias = f"_{node_name}_implementation"
+            self.needed_imports.add(f"from {module} import {name} as {alias}")
+            return alias
+        return None
+
     def _format_function_definition(self, node: Node) -> str:
-        """Format the function definition for a node."""
+        """Format the function definition for a node (empty string for direct portable imports)."""
         if isinstance(node, InputNode):
             return ""
 
@@ -174,14 +319,14 @@ class NotebookExporter:
         if getattr(func, "_notebook_passthrough", False):
             return f"def {node.name}_function(**kwargs):\n    return next(iter(kwargs.values()))"
 
-        portable = self._portable_function_definition(func, node.name)
-        if portable is not None:
-            return portable
+        if self._portable_callable_name(func, node.name) is not None:
+            return ""
 
-        self._get_function_imports(func)
+        base_func, _, _ = self._unwrap_partial(func)
+        self._get_function_imports(base_func)
 
-        source = textwrap.dedent(inspect.getsource(func))
-        if getattr(func, "__name__", None) == "<lambda>":
+        source = textwrap.dedent(inspect.getsource(base_func))
+        if getattr(base_func, "__name__", None) == "<lambda>":
             candidates = [
                 item for item in ast.walk(ast.parse(source)) if isinstance(item, ast.Lambda)
             ]
@@ -207,20 +352,11 @@ class NotebookExporter:
 
     def _portable_function_definition(self, func: Callable, node_name: str) -> Optional[str]:
         """Import functions from configured portable packages instead of inlining source."""
-        module = getattr(func, "__module__", "")
-        name = getattr(func, "__name__", "")
-        resolved = (
-            getattr(importlib.import_module(module), name, None)
-            if self._is_portable_module(module)
-            else None
-        )
-        if resolved is func and name.isidentifier():
-            self.needed_imports.add(
-                f"from {module} import {name} as _{node_name}_implementation"
-            )
+        imported = self._portable_callable_name(func, node_name)
+        if imported is not None:
             return (
                 f"def {node_name}_function(**kwargs):\n"
-                f"    return _{node_name}_implementation(**kwargs)"
+                f"    return {imported}(**kwargs)"
             )
         return None
 
@@ -377,7 +513,7 @@ class NotebookExporter:
             return "(" + contents + ("," if len(value) == 1 else "") + ")"
         if type(value) is list:
             return "[" + ", ".join(self._context_value_expression(item) for item in value) + "]"
-        if type(value) is dict:
+        if type(value) in (dict, MappingProxyType):
             return (
                 "{"
                 + ", ".join(
@@ -387,6 +523,56 @@ class NotebookExporter:
                 )
                 + "}"
             )
+        if type(value) is set:
+            if not value:
+                return "set()"
+            items = [self._context_value_expression(item) for item in value]
+            return "{" + ", ".join(sorted(items)) + "}"
+        if type(value) is frozenset:
+            items = [self._context_value_expression(item) for item in value]
+            return "frozenset([" + ", ".join(sorted(items)) + "])"
+        if isinstance(value, Path):
+            path_cls = self._register_portable_import("pathlib", "Path")
+            return f"{path_cls}({str(value)!r})"
+        if isinstance(value, Enum):
+            cls = type(value)
+            if self._is_portable_module(cls.__module__):
+                try:
+                    resolved = getattr(importlib.import_module(cls.__module__), cls.__name__, None)
+                except Exception:
+                    resolved = None
+                if resolved is cls:
+                    enum_name = self._register_portable_import(cls.__module__, cls.__name__)
+                    return f"{enum_name}.{value.name}"
+            return self._context_value_expression(value.value)
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            cls = type(value)
+            if self._is_portable_module(cls.__module__):
+                try:
+                    resolved = getattr(importlib.import_module(cls.__module__), cls.__name__, None)
+                except Exception:
+                    resolved = None
+                if resolved is cls:
+                    cls_name = self._register_portable_import(cls.__module__, cls.__name__)
+                    field_parts: List[str] = []
+                    for f in dataclasses.fields(value):
+                        if not f.init:
+                            continue
+                        field_val = getattr(value, f.name)
+                        skip = False
+                        try:
+                            if f.default is not dataclasses.MISSING:
+                                skip = type(field_val) is type(f.default) and field_val == f.default
+                            elif f.default_factory is not dataclasses.MISSING:
+                                default_val = f.default_factory()
+                                skip = type(field_val) is type(default_val) and field_val == default_val
+                        except Exception:
+                            skip = False
+                        if skip:
+                            continue
+                        expr = self._context_value_expression(field_val)
+                        field_parts.append(f"{f.name}={expr}")
+                    return f"{cls_name}({', '.join(field_parts)})"
         raise TypeError(
             f"Unsupported run-context type: {type(value).__name__}; "
             "supply this value as a notebook input"
@@ -456,17 +642,34 @@ class NotebookExporter:
             return f"{node.name}_output = input_data['{node.name}']"
 
         func = node.action_function
-        arguments = self._resolve_function_arguments(node, func)
-        args_str = (
-            ", ".join(
-                f"{k}={v if isinstance(v, str) else repr(v)}"
-                for k, v in arguments.items()
-            )
-            if arguments
-            else ""
-        )
-        function_name = self._get_function_name_from_string(function_string)
-        return f"{node.name}_output = {function_name}({args_str})"
+        _, bound_args, bound_kwargs = self._unwrap_partial(func)
+        runtime_arguments = self._resolve_function_arguments(node, func)
+
+        pos_parts: List[str] = [self._context_value_expression(arg) for arg in bound_args]
+        kw_map: Dict[str, str] = {}
+        for k, v in bound_kwargs.items():
+            try:
+                kw_map[k] = self._context_value_expression(v)
+            except (TypeError, ValueError) as error:
+                raise ValueError(
+                    f"Cannot export bound argument '{k}' on node '{node.name}': {error}"
+                ) from error
+        for k, v in runtime_arguments.items():
+            kw_map[k] = v if isinstance(v, str) else repr(v)
+
+        all_parts = pos_parts + [f"{k}={v}" for k, v in kw_map.items()]
+        if function_string:
+            function_name = self._get_function_name_from_string(function_string)
+        else:
+            imported = self._portable_callable_name(func, node.name)
+            assert imported is not None
+            function_name = imported
+
+        single_line = f"{node.name}_output = {function_name}({', '.join(all_parts)})"
+        if len(all_parts) <= 2 and len(single_line) <= 92:
+            return single_line
+        indented = ",\n    ".join(all_parts)
+        return f"{node.name}_output = {function_name}(\n    {indented},\n)"
 
     def _create_node_cells(self, node: Node, new_markdown_cell, new_code_cell) -> None:
         info = f"## Node: {node.name}\n"
@@ -476,52 +679,74 @@ class NotebookExporter:
 
         if not isinstance(node, InputNode):
             func_def = self._format_function_definition(node)
-            implementation = new_code_cell(func_def)
-            if self.compact:
-                implementation.metadata["jupyter"] = {"source_hidden": True}
-                implementation.metadata["tags"] = ["implementation", "hide-input"]
-            self.nb.cells.append(implementation)
+            if func_def:
+                implementation = new_code_cell(func_def)
+                if self.compact:
+                    implementation.metadata["jupyter"] = {"source_hidden": True}
+                    implementation.metadata["tags"] = ["implementation", "hide-input"]
+                self.nb.cells.append(implementation)
 
             exec_code = self._format_function_execution(node, func_def)
-            self.nb.cells.append(new_code_cell(exec_code))
+            exec_cell = new_code_cell(exec_code)
+            if self.compact and not func_def:
+                exec_cell.metadata["jupyter"] = {"source_hidden": True}
+                exec_cell.metadata["tags"] = ["implementation", "hide-input"]
+            self.nb.cells.append(exec_cell)
 
             if node.display_function:
                 notebook_display_code = self._format_display_function_call(node)
-                self.nb.cells.append(new_code_cell(notebook_display_code))
+                display_cell = new_code_cell(notebook_display_code)
+                if self.compact:
+                    display_cell.metadata["jupyter"] = {"source_hidden": True}
+                    display_cell.metadata["tags"] = ["hide-input"]
+                self.nb.cells.append(display_cell)
+            elif not getattr(node, "result_released", False) and isinstance(
+                node.get_result_value(), EstimationResult
+            ):
+                auto_display = new_code_cell(f"{node.name}_output")
+                if self.compact:
+                    auto_display.metadata["jupyter"] = {"source_hidden": True}
+                    auto_display.metadata["tags"] = ["hide-input"]
+                self.nb.cells.append(auto_display)
 
     def _format_display_function_call(self, node: Node) -> str:
         fn = node.display_function
         if fn is None:
             return ""
-        fn_name = getattr(fn, "__name__", "")
-        if fn_name and getattr(builtins, fn_name, None) is fn:
-            return f"# Display Result\n{fn_name}({node.name}_output)"
+        base_fn, bound_args, bound_kwargs = self._unwrap_partial(fn)
+        extra_pos = [self._context_value_expression(a) for a in bound_args]
+        extra_kw = [f"{k}={self._context_value_expression(v)}" for k, v in bound_kwargs.items()]
+        call_args = ", ".join([f"{node.name}_output", *extra_pos, *extra_kw])
 
-        module = getattr(fn, "__module__", "")
+        fn_name = getattr(base_fn, "__name__", "")
+        if fn_name and getattr(builtins, fn_name, None) is base_fn:
+            return f"# Display Result\n{fn_name}({call_args})"
+
+        module = getattr(base_fn, "__module__", "")
         if module and fn_name.isidentifier() and self._is_portable_module(module):
             try:
                 resolved = getattr(importlib.import_module(module), fn_name, None)
             except Exception:
                 resolved = None
-            if resolved is fn:
+            if resolved is base_fn:
                 alias = f"_{node.name}_display"
                 self.needed_imports.add(f"from {module} import {fn_name} as {alias}")
-                return f"# Display Result\n{alias}({node.name}_output)"
+                return f"# Display Result\n{alias}({call_args})"
 
-        self._get_function_imports(fn)
+        self._get_function_imports(base_fn)
         try:
-            source = textwrap.dedent(inspect.getsource(fn)).strip()
+            source = textwrap.dedent(inspect.getsource(base_fn)).strip()
             if fn_name == "<lambda>":
                 candidates = [
                     item for item in ast.walk(ast.parse(source)) if isinstance(item, ast.Lambda)
                 ]
                 if len(candidates) == 1:
                     expr = ast.unparse(candidates[0])
-                    return f"# Display Result\n({expr})({node.name}_output)"
+                    return f"# Display Result\n({expr})({call_args})"
             resolved_name = self._get_function_name_from_string(source)
-            return f"{source}\n\n# Display Result\n{resolved_name}({node.name}_output)"
+            return f"{source}\n\n# Display Result\n{resolved_name}({call_args})"
         except Exception:
-            return f"# Display Result\n{fn_name}({node.name}_output)"
+            return f"# Display Result\n{fn_name}({call_args})"
 
     def _create_input_node_cells(
         self, node: InputNode, has_data_loading: bool, new_markdown_cell, new_code_cell
@@ -538,7 +763,11 @@ class NotebookExporter:
                 f"# TODO: Load your input data for '{node.name}' here\n"
                 f"{node.name}_output = None  # Replace with your data"
             )
-        self.nb.cells.append(new_code_cell(exec_code))
+        input_cell = new_code_cell(exec_code)
+        if self.compact and has_data_loading:
+            input_cell.metadata["jupyter"] = {"source_hidden": True}
+            input_cell.metadata["tags"] = ["implementation", "hide-input"]
+        self.nb.cells.append(input_cell)
 
     def _extract_imports_from_loading_function(self, loading_function: str) -> None:
         import_patterns = {
@@ -582,12 +811,16 @@ class NotebookExporter:
         self.compact = compact
         self.nb = new_notebook()
         self.needed_imports = set()
+        self._imported_symbols = {}
 
         self._create_header(new_markdown_cell)
+        self._create_executive_summary(new_markdown_cell)
 
         markdown_content = visualize_graph(self.graph)
         markdown_content = "\n".join(markdown_content.split("\n")[1:])
         self.nb.cells.append(new_markdown_cell(markdown_content))
+
+        imports_position = len(self.nb.cells)
 
         if data_path and loading_function:
             self._extract_imports_from_loading_function(loading_function)
@@ -606,7 +839,6 @@ class NotebookExporter:
                 else:
                     self._create_node_cells(node, new_markdown_cell, new_code_cell)
 
-        imports_position = 2
         self._create_imports_cell(imports_position, new_code_cell)
 
         if data_path and loading_function:
@@ -623,7 +855,8 @@ class NotebookExporter:
                 "## Execution diagnostics and provenance\n\n"
                 "This notebook replays the completed path from the original run. "
                 "Changed input data may require running the original graph to select a new path.\n\n"
-                "```json\n" + json.dumps(report, indent=2) + "\n```"
+                "<details>\n<summary>Execution report JSON (click to expand)</summary>\n\n"
+                "```json\n" + json.dumps(report, indent=2) + "\n```\n\n</details>"
             )
         )
 

@@ -1,6 +1,7 @@
 """Compact, machine-readable run diagnostics without serializing raw datasets."""
 from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
+import json
 import platform
 import math
 import numpy as np
@@ -57,6 +58,7 @@ def graph_execution_report(graph):
               'ate_ci', 'experimental', 'inference', 'treatment_mapping', 'random_state', 'seed',
               'balance_diagnostics', 'hainmueller_placebo_metadata',
               'treatment_time_col', 'relative_time_col', 'event_time_map')
+    seen_transformations: dict[str, str] = {}
     for node in graph.nodes:
         details = {'state': node.state.value, 'execution_count': node.execution_count}
         if getattr(node, 'retry_count', 0):
@@ -76,6 +78,13 @@ def graph_execution_report(graph):
                     analysis = _safe(value.to_provenance())
                 else:
                     analysis = _legacy_analysis_provenance(value, fields)
+                if isinstance(analysis, dict) and analysis.get('transformations'):
+                    tx_key = json.dumps(analysis['transformations'], sort_keys=True)
+                    if tx_key in seen_transformations:
+                        analysis = dict(analysis)
+                        analysis['transformations'] = {'same_as': seen_transformations[tx_key]}
+                    else:
+                        seen_transformations[tx_key] = node.name
                 if analysis:
                     details['analysis'] = analysis
             if node.output_config:
