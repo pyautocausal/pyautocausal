@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.1 — 2027-01-01 panel/SynthDID fixes & notebook export overhaul
+
+### Panel & Synthetic Control fixes
+- Fixed SynthDID Algorithm 4 placebo SE weight leakage (donor/time weights are now re-estimated per placebo draw) and added small-donor `InferenceStatus.PARTIAL` warnings.
+- Preserved explicit empty control lists (`controls=[]`) across panel DiD and Synthetic Control estimators without auto-sweeping post-treatment columns.
+- Validated Callaway & Sant'Anna `control_group` handling and automatically routed single-never-treated panels to `not_yet_treated` when needed.
+
+### Notebook export & result presentation
+- Added `functools.partial`, `Path`, `Enum`/`Flag`, and portable dataclass serialization in `NotebookExporter`, plus configurable `portable_packages` for clean imports instead of source inlining.
+- Added Executive Summary Markdown tables, dynamic CI-level headers (`_uniform_ci_pct`), Markdown/HTML escaping, rich `EstimationResult.to_markdown()` / `_repr_html_()`, and deduplicated collapsible `<details>` provenance output.
+- Hardened Parquet replay dtype verification, `.parquet` `data_path` loading, `__main__` AST bound-name hygiene, and cycle detection during context serialization.
+
 ## 0.2.0 — 2026-12-31 architecture refactor & extensibility release
 
 ### Breaking changes
