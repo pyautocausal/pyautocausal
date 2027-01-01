@@ -31,12 +31,22 @@ def _refit(estimate, units, n_control, *, fixed_weights=False):
     """Refit an entire unit sample using the original regularization and T0."""
     setup = estimate.setup
     opts = copy.deepcopy(estimate.opts)
-    weights = copy.deepcopy(estimate.weights)
-    # Sample order always places its controls first. For placebo, units are
-    # exclusively original controls, including the new pseudo-treated units.
-    weights['omega'] = _normalize(estimate.weights['omega'][units[:n_control]])
     if fixed_weights:
         opts.update(update_omega=False, update_lambda=False)
+    weights: Optional[Dict[str, Any]] = {}
+    # Only carry over fixed weights; never warm-start free weights from the
+    # full-sample fit, which leaks held-out / pseudo-treated post-period outcomes
+    # into placebo and bootstrap refits (especially when T0 >= N0).
+    if not opts.get('update_omega', True):
+        # Sample order always places its controls first. For placebo, units are
+        # exclusively original controls, including the new pseudo-treated units.
+        weights['omega'] = _normalize(estimate.weights['omega'][units[:n_control]])
+    if not opts.get('update_lambda', True):
+        weights['lambda'] = copy.deepcopy(estimate.weights['lambda'])
+    if fixed_weights and estimate.weights.get('beta') is not None:
+        weights['beta'] = copy.deepcopy(estimate.weights['beta'])
+    if not weights:
+        weights = None
     X = setup['X'][units] if setup['X'].size else None
     # Call the base estimator with the original options, which also represent
     # fixed DID weights or the SC zero pre-period contrast correctly.

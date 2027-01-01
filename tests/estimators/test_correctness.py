@@ -260,20 +260,56 @@ def test_parallel_estimators_do_not_overwrite_shared_specification_results():
     assert spec.model is None
 
 
-def test_synthetic_refits_match_official_r_resampling_reference():
+def test_synthetic_refits_solve_fresh_weights_without_full_sample_leakage():
+    from pyautocausal._backends.synthdid.synthdid import sc_estimate
     from pyautocausal._backends.synthdid.vcov import _refit
+
     Y = np.random.default_rng(381).normal(size=(8, 7)) + np.arange(8)[:, None] + np.arange(7)[None, :]
     Y[5:, 4:] += 2
     est = synthdid_estimate(Y, 5, 4)
-    # Bootstrap and placebo sample fits from unmodified R synthdid_estimate,
-    # using R vcov.R's Algorithms 2/4 sampling and initial-weight rules.
-    for units, n_control, expected in [
-        ([0, 0, 1, 3, 5, 5, 6, 7], 4, 0.4356768318225927),
-        ([0, 1, 1, 2, 3, 4, 4, 7], 7, 0.37010284195825843),
-        ([4, 1, 2, 0, 3], 2, 0.58956248289243285),
-        ([1, 3, 4, 0, 2], 2, 0.7923449758003358),
+
+    # Free-weight bootstrap and placebo refits must match a fresh fit on the
+    # resampled units (no warm-starting from full-sample weights).
+    for units, n_control in [
+        ([0, 0, 1, 3, 5, 5, 6, 7], 4),
+        ([0, 1, 1, 2, 3, 4, 4, 7], 7),
+        ([4, 1, 2, 0, 3], 2),
+        ([1, 3, 4, 0, 2], 2),
     ]:
-        assert _refit(est, np.array(units), n_control) == pytest.approx(expected, abs=1e-12)
+        idx = np.array(units)
+        fresh = float(
+            synthdid_estimate(Y[idx], n_control, 4, weights=None, noise_level=0.0, **est.opts)
+        )
+        assert _refit(est, idx, n_control) == pytest.approx(fresh, abs=1e-12)
+
+    # SC refits must preserve fixed zero lambda while solving fresh omega.
+    sc_est = sc_estimate(Y, 5, 4)
+    idx = np.array([4, 1, 2, 0, 3])
+    fresh_sc = float(
+        synthdid_estimate(
+            Y[idx],
+            2,
+            4,
+            weights={"lambda": np.zeros(4)},
+            noise_level=0.0,
+            **sc_est.opts,
+        )
+    )
+    assert _refit(sc_est, idx, 2) == pytest.approx(fresh_sc, abs=1e-12)
+
+
+def test_synthetic_placebo_se_does_not_collapse_when_t0_exceeds_n0():
+    # Regression test: when T0 >= N0, full-sample lambda overfits all donors'
+    # post-treatment periods; warm-starting placebo refits from full-sample
+    # lambda collapsed placebo SE to ~1e-3 instead of O(noise).
+    rng = np.random.default_rng(7)
+    noise_sd = 2.0
+    Y = rng.normal(scale=noise_sd, size=(4, 65)) + np.arange(4)[:, None] * 0.5
+    Y[3, 60:] += 5.0
+    est = synthdid_estimate(Y, N0=3, T0=60)
+    inf = placebo_se(est, replications=200, random_state=42)
+    assert inf["se"] > 0.5
+    assert np.std(inf["placebo_vals"]) > 0.5
 
 
 def test_synthetic_covariate_solver_matches_official_r_reference():

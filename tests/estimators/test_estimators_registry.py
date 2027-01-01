@@ -298,3 +298,140 @@ def test_hainmueller_causal_spec_and_unbalanced_rejection():
         est.HainmuellerSynthEstimator(n_optim=1).fit(
             CausalSpec(data=unbalanced, schema=spec.schema, design="synthetic_control")
         )
+
+
+def test_synthdid_low_donor_inference_status_and_placebo_combos():
+    def _make_sdid_spec(n_donors: int, n_treated: int = 1, t0: int = 10, t1: int = 3) -> CausalSpec:
+        rng = np.random.default_rng(101)
+        rows = []
+        n_total = n_donors + n_treated
+        for u in range(n_total):
+            is_treated_unit = u >= n_donors
+            unit_fe = rng.normal(scale=0.5)
+            for t in range(1, t0 + t1 + 1):
+                d = int(is_treated_unit and t > t0)
+                y = unit_fe + 0.2 * t + 4.0 * d + rng.normal(scale=1.0)
+                rows.append({"id_unit": f"u{u}", "t": t, "treat": d, "y": y})
+        df = pd.DataFrame(rows)
+        schema = DatasetSchema(outcome="y", treatment="treat", unit="id_unit", time="t")
+        return CausalSpec(data=df, schema=schema, design="synthdid")
+
+    # Few donors (N0=3, N1=1 -> C(3,1) = 3 < 20): PARTIAL with clear note
+    low_res = est.SynthDIDEstimator(random_state=42).fit(_make_sdid_spec(n_donors=3, n_treated=1))
+    assert low_res.diagnostics["n_placebo_combos"] == 3
+    assert low_res.primary_effect is not None
+    assert low_res.primary_effect.se is not None and low_res.primary_effect.se > 0
+    assert low_res.primary_effect.inference_status == InferenceStatus.PARTIAL
+    assert low_res.primary_effect.notes is not None
+    assert "3 unique placebo assignments" in low_res.primary_effect.notes
+
+    # Sufficient donors (N0=20, N1=1 -> C(20,1) = 20 >= 20): VALID
+    ok_res = est.SynthDIDEstimator(random_state=42).fit(_make_sdid_spec(n_donors=20, n_treated=1))
+    assert ok_res.diagnostics["n_placebo_combos"] == 20
+    assert ok_res.primary_effect is not None
+    assert ok_res.primary_effect.inference_status == InferenceStatus.VALID
+    assert ok_res.primary_effect.notes is None
+
+    # Not more donors than treated (N0=2, N1=2): UNAVAILABLE and 0 combos
+    unavail_res = est.SynthDIDEstimator(random_state=42).fit(_make_sdid_spec(n_donors=2, n_treated=2))
+    assert unavail_res.diagnostics["n_placebo_combos"] == 0
+    assert unavail_res.primary_effect is not None
+    assert unavail_res.primary_effect.inference_status == InferenceStatus.UNAVAILABLE
+
+
+def test_panel_estimators_do_not_sweep_undeclared_columns_when_controls_is_none():
+    rng = np.random.default_rng(55)
+    rows = []
+    for u in range(24):
+        cohort = 4 if u < 12 else 0
+        unit_fe = rng.normal(scale=0.5)
+        for t in range(1, 7):
+            d = int(cohort > 0 and t >= cohort)
+            y = unit_fe + 0.3 * t + 3.0 * d + rng.normal(scale=0.3)
+            # Post-treatment co-outcome strongly collinear with y: sweeping it in
+            # as a control would collapse the estimated treatment effect toward 0.
+            co_outcome = y + rng.normal(scale=0.05)
+            rows.append(
+                {"id_unit": f"u{u}", "t": t, "treat": d, "y": y, "co_outcome": co_outcome}
+            )
+    df = pd.DataFrame(rows)
+    implicit_schema = DatasetSchema(outcome="y", treatment="treat", unit="id_unit", time="t")
+    explicit_empty_schema = DatasetSchema(
+        outcome="y", treatment="treat", unit="id_unit", time="t", controls=()
+    )
+    assert implicit_schema.controls is None
+    implicit_spec = CausalSpec(data=df, schema=implicit_schema, design="panel")
+    explicit_spec = CausalSpec(data=df, schema=explicit_empty_schema, design="panel")
+
+    for cls in (
+        est.PanelOLSEstimator,
+        est.DiDPanelEstimator,
+        est.RandomEffectsEstimator,
+        est.FirstDifferenceEstimator,
+        est.BetweenEstimator,
+    ):
+        res_imp = cls().fit(implicit_spec)
+        res_exp = cls().fit(explicit_spec)
+        assert "co_outcome" not in res_imp.diagnostics["formula"]
+        assert res_imp.primary_effect is not None and res_exp.primary_effect is not None
+        assert res_imp.primary_effect.estimate == pytest.approx(res_exp.primary_effect.estimate, abs=1e-12)
+        if cls in (est.PanelOLSEstimator, est.DiDPanelEstimator):
+            assert res_imp.primary_effect.estimate == pytest.approx(3.0, abs=0.4)
+
+    # SynthDID: co_outcome must not enter the 3D covariate tensor X
+    sdid_imp = est.SynthDIDEstimator(random_state=42).fit(implicit_spec)
+    sdid_exp = est.SynthDIDEstimator(random_state=42).fit(explicit_spec)
+    assert sdid_imp.raw_model.setup["X"].shape[2] == 0
+    assert sdid_imp.primary_effect is not None and sdid_exp.primary_effect is not None
+    assert sdid_imp.primary_effect.estimate == pytest.approx(sdid_exp.primary_effect.estimate, abs=1e-12)
+    assert sdid_imp.primary_effect.estimate == pytest.approx(3.0, abs=0.5)
+
+    # Hainmueller SC (single treated unit inside convex hull of donors):
+    # co_outcome must not be included in the predictor dataset
+    sc_rows = []
+    for u in range(6):
+        for t in range(1, 7):
+            d = int(u == 2 and t >= 4)
+            y = 10.0 + u + t + 3.0 * d + rng.normal(scale=0.05)
+            sc_rows.append(
+                {
+                    "id_unit": f"u{u}",
+                    "t": t,
+                    "treat": d,
+                    "y": y,
+                    "co_outcome": y + rng.normal(scale=0.01),
+                }
+            )
+    sc_df = pd.DataFrame(sc_rows)
+    sc_imp = est.HainmuellerSynthEstimator(n_optim=2, random_state=42).fit(
+        CausalSpec(data=sc_df, schema=implicit_schema, design="synthetic_control")
+    )
+    sc_exp = est.HainmuellerSynthEstimator(n_optim=2, random_state=42).fit(
+        CausalSpec(data=sc_df, schema=explicit_empty_schema, design="synthetic_control")
+    )
+    assert "co_outcome" not in sc_imp.raw_model.original_data.dataset.columns
+    assert sc_imp.primary_effect is not None and sc_exp.primary_effect is not None
+    assert sc_imp.primary_effect.estimate == pytest.approx(sc_exp.primary_effect.estimate, abs=1e-12)
+    assert sc_imp.primary_effect.estimate == pytest.approx(3.0, abs=0.3)
+
+    # Callaway & Sant'Anna: co_outcome must not enter xformla
+    stag_spec_base = _panel_spec(staggered=True)
+    stag_df = stag_spec_base.data.copy()
+    stag_df["co_outcome"] = stag_df["y"] + rng.normal(scale=0.05, size=len(stag_df))
+    cs_imp = est.CallawaySantAnnaEstimator(control_group="never_treated", biters=50).fit(
+        CausalSpec(data=stag_df, schema=implicit_schema, design="staggered_did")
+    )
+    cs_exp = est.CallawaySantAnnaEstimator(control_group="never_treated", biters=50).fit(
+        CausalSpec(data=stag_df, schema=explicit_empty_schema, design="staggered_did")
+    )
+    assert cs_imp.raw_model["att_gt_object"].dp["xformla"] == "y ~ 1"
+    assert cs_imp.primary_effect is not None and cs_exp.primary_effect is not None
+    assert cs_imp.primary_effect.estimate == pytest.approx(cs_exp.primary_effect.estimate, abs=1e-12)
+    assert cs_imp.primary_effect.estimate == pytest.approx(3.0, abs=0.5)
+
+    # Cross-sectional OLS keeps backward-compatible control inference when controls is None
+    cs_df = _cross_sectional_spec().data
+    ols_imp = est.OLSEstimator().fit(
+        CausalSpec(data=cs_df, schema=DatasetSchema(outcome="y", treatment="treat"))
+    )
+    assert "x1" in ols_imp.diagnostics["formula"] and "x2" in ols_imp.diagnostics["formula"]

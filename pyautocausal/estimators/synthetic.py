@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -16,7 +17,7 @@ from pyautocausal._backends.synthdid.vcov import synthdid_se
 from pyautocausal.core.results import EffectEstimate, EstimationResult, InferenceStatus
 from pyautocausal.core.spec import CausalSpec
 
-from ._helpers import legacy_spec_to_causal_spec
+from ._helpers import explicit_controls, legacy_spec_to_causal_spec
 
 
 def _extract_sdid_matrices(spec: CausalSpec):
@@ -32,7 +33,7 @@ def _extract_sdid_matrices(spec: CausalSpec):
         treatment=spec.schema.primary_treatment,
     )
     X_arr = None
-    control_cols = list(spec.schema.infer_controls(spec.data))
+    control_cols = list(explicit_controls(spec))
     if control_cols:
         Y_df = pm.get("Y_df")
         if Y_df is not None:
@@ -59,7 +60,10 @@ class SynthDIDEstimator:
         Y, N0, T0, X = _extract_sdid_matrices(spec)
         estimate = synthdid_estimate(Y, N0, T0, X=X)
 
-        if N0 > len(Y) - N0:
+        N1 = len(Y) - N0
+        n_placebo_combos = math.comb(N0, N1) if N0 > N1 else 0
+
+        if N0 > N1:
             inference = synthdid_se(estimate, method="placebo", random_state=self.random_state)
         else:
             inference = {
@@ -90,7 +94,14 @@ class SynthDIDEstimator:
                         ci_low, ci_high = float(ci[0]), float(ci[1])
                     else:
                         ci_low, ci_high = tau - 1.96 * se_val, tau + 1.96 * se_val
-                    status = InferenceStatus.VALID
+                    if n_placebo_combos < 20:
+                        status = InferenceStatus.PARTIAL
+                        notes = (
+                            f"Only {n_placebo_combos} unique placebo assignments exist "
+                            f"(N0={N0}, N1={N1}); placebo standard errors are unreliable with few donors."
+                        )
+                    else:
+                        status = InferenceStatus.VALID
             else:
                 notes = inference.get("reason")
         elif inference is not None and np.isfinite(float(inference)):
@@ -100,7 +111,14 @@ class SynthDIDEstimator:
                 notes = "Placebo standard error is zero or non-positive."
             else:
                 ci_low, ci_high = tau - 1.96 * se_val, tau + 1.96 * se_val
-                status = InferenceStatus.VALID
+                if n_placebo_combos < 20:
+                    status = InferenceStatus.PARTIAL
+                    notes = (
+                        f"Only {n_placebo_combos} unique placebo assignments exist "
+                        f"(N0={N0}, N1={N1}); placebo standard errors are unreliable with few donors."
+                    )
+                else:
+                    status = InferenceStatus.VALID
 
         effect = EffectEstimate(
             estimand="ATT",
@@ -118,9 +136,10 @@ class SynthDIDEstimator:
             primary_effect=effect,
             diagnostics={
                 "N0": N0,
-                "N1": len(Y) - N0,
+                "N1": N1,
                 "T0": T0,
                 "T1": Y.shape[1] - T0,
+                "n_placebo_combos": n_placebo_combos,
                 "random_state": self.random_state,
                 "inference": inference,
             },
@@ -146,7 +165,7 @@ class HainmuellerSynthEstimator:
         time_col = spec.schema.time
         unit_col = spec.schema.unit
         treatment_col = spec.schema.primary_treatment
-        control_cols = list(spec.schema.infer_controls(spec.data))
+        control_cols = list(explicit_controls(spec))
 
         columns = list(dict.fromkeys([unit_col, time_col, outcome_col, treatment_col, *control_cols]))
         data = spec.data.loc[:, columns].copy()

@@ -182,17 +182,22 @@ def has_never_treated_units(df: pd.DataFrame) -> bool:
     ever_treated_units = df[df['treat'] == 1]['id_unit'].unique()
     return len(set(all_units) - set(ever_treated_units)) > 0
 
-def has_sufficient_never_treated_units(df: pd.DataFrame, min_percentage: float = 0.1) -> bool:
+def has_sufficient_never_treated_units(
+    df: pd.DataFrame,
+    min_percentage: float = 0.1,
+    min_count: int = 2,
+) -> bool:
     """
     Check if dataset has sufficient never-treated units for Callaway & Sant'Anna estimation.
     
     A dataset should have a sufficient number of never-treated units to serve as a proper
-    control group for the Callaway & Sant'Anna estimator. This function checks if at least
-    a specified percentage of units are never treated.
+    control group for the Callaway & Sant'Anna estimator. This function checks that both
+    at least ``min_count`` units and at least ``min_percentage`` of units are never treated.
     
     Args:
         df: DataFrame with 'treat' and 'id_unit' columns
         min_percentage: Minimum percentage of units that should be never-treated (default: 0.1 or 10%)
+        min_count: Minimum number of never-treated units required (default: 2)
         
     Returns:
         bool: True if dataset has sufficient never-treated units
@@ -211,7 +216,7 @@ def has_sufficient_never_treated_units(df: pd.DataFrame, min_percentage: float =
     never_treated_count = len(never_treated_units)
     never_treated_percentage = never_treated_count / total_units
 
-    return never_treated_percentage >= min_percentage
+    return never_treated_count >= min_count and never_treated_percentage >= min_percentage
 
 def has_covariate_imbalance(df: pd.DataFrame, threshold: float = 0.5, imbalance_threshold: float = 0.25) -> bool:
     """

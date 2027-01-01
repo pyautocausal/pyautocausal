@@ -65,13 +65,24 @@ def legacy_spec_to_causal_spec(spec: Any, *, design: str = "custom") -> CausalSp
     )
 
 
-def default_formula(spec: CausalSpec) -> str:
+def explicit_controls(spec: CausalSpec) -> tuple[str, ...]:
+    """Return only explicitly declared controls from ``spec.schema``.
+
+    Panel, DiD, staggered DiD, and synthetic control estimators default to
+    explicit controls rather than sweeping all undeclared numeric columns
+    (such as co-outcomes or post-treatment variables) into estimation when
+    ``spec.schema.controls`` is ``None``.
+    """
+    return spec.schema.controls if spec.schema.controls is not None else ()
+
+
+def default_formula(spec: CausalSpec, *, infer_controls: bool = True) -> str:
     """Build a patsy formula from ``spec.formula``, ``spec.options['formula']``, or ``spec.schema``."""
     if spec.formula:
         return str(spec.formula)
     if "formula" in spec.options and spec.options["formula"]:
         return str(spec.options["formula"])
-    controls = spec.schema.infer_controls(spec.data)
+    controls = spec.schema.infer_controls(spec.data) if infer_controls else explicit_controls(spec)
     rhs_terms = [*spec.schema.treatment_cols, *controls]
     return f"{spec.schema.outcome} ~ " + " + ".join(rhs_terms)
 

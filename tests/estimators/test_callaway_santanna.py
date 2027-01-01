@@ -181,3 +181,94 @@ def test_multiplier_bootstrap_local_stream_is_reproducible(parallel):
             for _ in range(12)
         ])
         np.testing.assert_array_equal(first, expected)
+
+
+def test_cs_control_group_aliases_and_single_never_treated_validation():
+    from pyautocausal.core import CausalSpec, DatasetSchema
+    from pyautocausal.estimators import CallawaySantAnnaEstimator
+    from pyautocausal.pipelines.library.conditions import has_sufficient_never_treated_units
+
+    # Control group alias normalization
+    assert CallawaySantAnnaEstimator(control_group="nevertreated").control_group == "never_treated"
+    assert CallawaySantAnnaEstimator(control_group="notyettreated").control_group == "not_yet_treated"
+    with pytest.raises(ValueError, match="control_group"):
+        CallawaySantAnnaEstimator(control_group="invalid")
+
+    # Alias produces identical results to canonical name
+    data = staggered_panel()
+    schema = DatasetSchema(outcome="y", treatment="treat", unit="id_unit", time="t", controls=("x",))
+    spec = CausalSpec(data=data, schema=schema, design="staggered_did")
+    canonical = CallawaySantAnnaEstimator(control_group="never_treated", biters=50).fit(spec)
+    aliased = CallawaySantAnnaEstimator(control_group="nevertreated", biters=50).fit(spec)
+    assert canonical.primary_effect is not None and aliased.primary_effect is not None
+    assert aliased.primary_effect.estimate == pytest.approx(canonical.primary_effect.estimate, abs=1e-12)
+    assert aliased.diagnostics["control_group"] == "never_treated"
+
+    canonical_nyt = CallawaySantAnnaEstimator(control_group="not_yet_treated", biters=50).fit(spec)
+    aliased_nyt = CallawaySantAnnaEstimator(control_group="notyettreated", biters=50).fit(spec)
+    assert canonical_nyt.primary_effect is not None and aliased_nyt.primary_effect is not None
+    assert aliased_nyt.primary_effect.estimate == pytest.approx(canonical_nyt.primary_effect.estimate, abs=1e-12)
+    assert aliased_nyt.diagnostics["control_group"] == "not_yet_treated"
+
+    # Single never-treated unit (5 units total: 1 never-treated + 4 staggered treated)
+    rng = np.random.default_rng(7)
+    rows = []
+    cohorts = [0, 3, 3, 4, 4]
+    for u, g in enumerate(cohorts):
+        for t in range(1, 6):
+            d = int(g > 0 and t >= g)
+            rows.append(
+                {
+                    "id_unit": f"u{u}",
+                    "t": t,
+                    "treat": d,
+                    "y": u + 0.5 * t + 2.0 * d + rng.normal(scale=0.1),
+                }
+            )
+    small_df = pd.DataFrame(rows)
+
+    # Condition must reject 1 never-treated unit even though 1/5 = 20% >= 10%
+    assert has_sufficient_never_treated_units(small_df) is False
+    assert has_sufficient_never_treated_units(small_df, min_count=1) is True
+
+    # 2 never-treated out of 5 passes both min_count=2 and min_percentage=0.1
+    two_ctrl_df = small_df.copy()
+    two_ctrl_df.loc[two_ctrl_df["id_unit"] == "u1", "treat"] = 0
+    assert has_sufficient_never_treated_units(two_ctrl_df) is True
+
+    # Direct estimator raises a clear ValueError suggesting not_yet_treated
+    small_spec = CausalSpec(
+        data=small_df,
+        schema=DatasetSchema(outcome="y", treatment="treat", unit="id_unit", time="t"),
+        design="staggered_did",
+    )
+    with pytest.raises(ValueError, match="at least 2 never-treated units.*not_yet_treated"):
+        CallawaySantAnnaEstimator(control_group="never_treated", biters=50).fit(small_spec)
+
+
+def test_panel_pipeline_routes_single_never_treated_unit_to_not_yet_treated():
+    from pyautocausal.pipelines import create_panel_graph
+
+    # 7-unit staggered panel: 1 never-treated unit (14.3% >= 10% default
+    # min_percentage, but count == 1 < 2) plus 6 staggered treated units.
+    rng = np.random.default_rng(123)
+    rows = []
+    cohorts = [0, 4, 4, 5, 5, 6, 6]
+    for u, g in enumerate(cohorts):
+        for t in range(1, 8):
+            d = int(g > 0 and t >= g)
+            rows.append(
+                {
+                    "id_unit": u + 1,
+                    "t": t,
+                    "treat": d,
+                    "y": u * 0.5 + 0.3 * t + 2.5 * d + rng.normal(scale=0.1),
+                }
+            )
+    df = pd.DataFrame(rows)
+
+    graph = create_panel_graph()
+    graph.fit(df=df)
+    assert graph.get("has_never_treated").get_result_value() is False
+    assert graph.get("cs_never_treated").state.name == "PASSED"
+    assert graph.get("cs_not_yet_treated").state.name == "COMPLETED"
