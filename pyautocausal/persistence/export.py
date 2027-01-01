@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Optional, Tuple, Union
+from typing import Optional, Sequence, Tuple, Union
 
 import pandas as pd
 
@@ -29,6 +29,23 @@ def setup_output_directories(output_path: Path) -> Tuple[Path, Path]:
     return plots_dir, text_dir
 
 
+def _is_lossless_parquet_dtype_coercion(orig: pd.Series, loaded: pd.Series) -> bool:
+    """Allow only string-backend and datetime64-resolution Parquet dtype coercions."""
+    if orig.dtype == loaded.dtype:
+        return True
+    if isinstance(orig.dtype, pd.CategoricalDtype) or isinstance(loaded.dtype, pd.CategoricalDtype):
+        return False
+    if pd.api.types.is_string_dtype(orig.dtype) and pd.api.types.is_string_dtype(loaded.dtype):
+        return True
+    if pd.api.types.is_datetime64_any_dtype(orig.dtype) and pd.api.types.is_datetime64_any_dtype(
+        loaded.dtype
+    ):
+        orig_tz = getattr(orig.dtype, "tz", None)
+        loaded_tz = getattr(loaded.dtype, "tz", None)
+        return orig_tz == loaded_tz
+    return False
+
+
 def export_outputs(
     graph: Union[ExecutableGraph, RunResult],
     data_path: Optional[Union[Path, str]] = None,
@@ -41,6 +58,7 @@ def export_outputs(
     include_notebook: bool = True,
     include_html: bool = True,
     sink: Optional[ArtifactSink] = None,
+    portable_packages: Sequence[str] = ("pyautocausal",),
 ) -> Optional[Path]:
     """Export execution diagnostics, graph visualization, and optional notebook/HTML reports.
 
@@ -64,7 +82,12 @@ def export_outputs(
 
     if data_path is not None and df is not None:
         raise ValueError("Only one of data_path or df should be provided, not both")
-    if include_notebook and data_path is None and df is None:
+
+    has_completed_root_inputs = any(
+        node.is_completed() and not list(graph.predecessors(node))
+        for node in graph.input_nodes.values()
+    )
+    if include_notebook and has_completed_root_inputs and data_path is None and df is None:
         raise ValueError("Either data_path or df must be provided when exporting notebooks")
 
     if output_path is None and (include_notebook or sink is None or df is not None):
@@ -96,17 +119,43 @@ def export_outputs(
             df.to_csv(csv_path, index=False)
             parquet_path = Path(str(csv_path) + ".parquet")
             df.to_parquet(parquet_path)
+            round_tripped = pd.read_parquet(parquet_path)
             try:
-                pd.testing.assert_frame_equal(df, pd.read_parquet(parquet_path), check_exact=True)
+                pd.testing.assert_frame_equal(df, round_tripped, check_exact=True)
             except AssertionError as error:
-                raise ValueError(
-                    "DataFrame cannot be replayed faithfully from Parquet; "
-                    "use NotebookExporter with an explicit typed loader"
-                ) from error
+                # Allow only lossless string-backend or datetime-resolution Parquet coercions
+                # (never Categorical -> plain numeric/object, which alters formula semantics).
+                dtypes_safe = list(df.columns) == list(round_tripped.columns) and all(
+                    _is_lossless_parquet_dtype_coercion(df[col], round_tripped[col])
+                    for col in df.columns
+                )
+                try:
+                    if not dtypes_safe:
+                        raise AssertionError("Semantic dtype change across Parquet round-trip")
+                    pd.testing.assert_frame_equal(
+                        df,
+                        round_tripped,
+                        check_dtype=False,
+                        check_categorical=True,
+                        check_exact=False,
+                        rtol=0.0,
+                        atol=0.0,
+                    )
+                    logger.warning(
+                        "Parquet replay coerced DataFrame dtypes losslessly (%s); proceeding.",
+                        error,
+                    )
+                except AssertionError:
+                    raise ValueError(
+                        "DataFrame cannot be replayed faithfully from Parquet; "
+                        "use NotebookExporter with an explicit typed loader"
+                    ) from error
             resolved_data_path = parquet_path
             loading_function = "pd.read_parquet"
         elif data_path is not None:
             resolved_data_path = Path(data_path)
+            is_parquet = resolved_data_path.suffix.lower() == ".parquet"
+            loading_function = "pd.read_parquet" if is_parquet else "pd.read_csv"
             inputs = [
                 node.get_result_value()
                 for node in graph.input_nodes.values()
@@ -114,12 +163,15 @@ def export_outputs(
             ]
             if len(inputs) == 1 and isinstance(inputs[0], pd.DataFrame):
                 try:
-                    pd.testing.assert_frame_equal(
-                        inputs[0], pd.read_csv(resolved_data_path), check_exact=True
+                    loaded_df = (
+                        pd.read_parquet(resolved_data_path)
+                        if is_parquet
+                        else pd.read_csv(resolved_data_path)
                     )
+                    pd.testing.assert_frame_equal(inputs[0], loaded_df, check_exact=True)
                 except AssertionError as error:
                     raise ValueError(
-                        "CSV replay would change the executed input data; "
+                        f"{'Parquet' if is_parquet else 'CSV'} replay would change the executed input data; "
                         "pass df= with that DataFrame for a typed snapshot, "
                         "or use NotebookExporter with an explicit loader"
                     ) from error
@@ -147,18 +199,21 @@ def export_outputs(
             artifacts["visualization"] = str(md_visualization_path.relative_to(resolved_output))
 
         if include_notebook:
-            assert resolved_data_path is not None and resolved_output is not None
+            assert resolved_output is not None
             notebook_path = resolved_output / "pipeline_execution.ipynb"
             html_path = resolved_output / "pipeline_execution.html"
-            exporter = NotebookExporter(graph)
-            data_file_name = os.path.relpath(
-                resolved_data_path.resolve(), resolved_output
+            exporter = NotebookExporter(graph, portable_packages=portable_packages)
+            data_file_name = (
+                os.path.relpath(resolved_data_path.resolve(), resolved_output)
+                if resolved_data_path is not None
+                else None
             )
+            loader_for_nb = loading_function if resolved_data_path is not None else None
             report["export"]["stage"] = "notebook"
             exporter.export_notebook(
                 str(notebook_path),
                 data_path=data_file_name,
-                loading_function=loading_function,
+                loading_function=loader_for_nb,
                 compact=compact,
             )
             artifacts["notebook"] = notebook_path.name
