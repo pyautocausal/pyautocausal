@@ -15,7 +15,14 @@ from pyautocausal._backends.csdid.att_gt import ATTgt
 from pyautocausal.core.results import EffectEstimate, EstimationResult, InferenceStatus
 from pyautocausal.core.spec import CausalSpec
 
-from ._helpers import legacy_spec_to_causal_spec
+from ._helpers import explicit_controls, legacy_spec_to_causal_spec
+
+_CONTROL_GROUP_ALIASES: dict[str, str] = {
+    "never_treated": "never_treated",
+    "nevertreated": "never_treated",
+    "not_yet_treated": "not_yet_treated",
+    "notyettreated": "not_yet_treated",
+}
 
 _CS_RESERVED_COLUMNS = {
     "Intercept",
@@ -148,8 +155,19 @@ class CallawaySantAnnaEstimator:
     name: str = "callaway_santanna"
 
     def __post_init__(self) -> None:
-        if self.control_group not in {"never_treated", "not_yet_treated"}:
-            raise ValueError("control_group must be 'never_treated' or 'not_yet_treated'")
+        if not isinstance(self.control_group, str):
+            raise ValueError(
+                "control_group must be a string: 'never_treated' (alias 'nevertreated') "
+                "or 'not_yet_treated' (alias 'notyettreated')"
+            )
+        normalized = _CONTROL_GROUP_ALIASES.get(self.control_group)
+        if normalized is None:
+            raise ValueError(
+                "control_group must be 'never_treated' (alias 'nevertreated') "
+                "or 'not_yet_treated' (alias 'notyettreated')"
+            )
+        if normalized != self.control_group:
+            object.__setattr__(self, "control_group", normalized)
 
     def fit(self, spec: CausalSpec) -> EstimationResult:
         if not spec.schema.is_panel or spec.schema.unit is None or spec.schema.time is None:
@@ -159,7 +177,7 @@ class CallawaySantAnnaEstimator:
         raw_df, treatment_time_col = _infer_treatment_time_column(spec)
         control_cols = [
             c
-            for c in spec.schema.infer_controls(raw_df)
+            for c in explicit_controls(spec)
             if c != treatment_time_col
         ]
 
@@ -184,6 +202,13 @@ class CallawaySantAnnaEstimator:
             renamed_df, outcome_col, unit_col, time_col, g_col, mapped_controls
         )
         data_cs[g_col] = data_cs[g_col].fillna(0)
+        if self.control_group == "never_treated":
+            n_never_treated = int(data_cs.loc[data_cs[g_col] == 0, unit_col].nunique())
+            if n_never_treated < 2:
+                raise ValueError(
+                    f"Callaway & Sant'Anna with control_group='never_treated' requires at least 2 "
+                    f"never-treated units (found {n_never_treated}); try control_group='not_yet_treated'."
+                )
         cg_arg = ["nevertreated"] if self.control_group == "never_treated" else ["notyettreated"]
 
         att_gt = ATTgt(

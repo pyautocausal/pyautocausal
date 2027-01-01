@@ -165,7 +165,8 @@ def sc_weight_fw_covariates(Y: np.ndarray, X: Optional[np.ndarray] = None,
                            lambda_init: Optional[np.ndarray] = None, 
                            omega_init: Optional[np.ndarray] = None,
                            beta_init: Optional[np.ndarray] = None,
-                           update_lambda: bool = True, update_omega: bool = True) -> Dict[str, Any]:
+                           update_lambda: bool = True, update_omega: bool = True,
+                           update_beta: bool = True) -> Dict[str, Any]:
     """
     A Frank-Wolfe + Gradient solver for lambda, omega, and beta when there are covariates.
     
@@ -281,11 +282,21 @@ def sc_weight_fw_covariates(Y: np.ndarray, X: Optional[np.ndarray] = None,
     Y_beta = Y - contract3(X, beta)
     weights = update_weights(Y_beta, lambda_weights, omega_weights)
     
+    if not (update_lambda or update_omega or update_beta):
+        if not np.isfinite(weights['val']):
+            raise ValueError("Covariate optimization diverged; rescale covariates and inspect the design")
+        return {
+            'lambda': weights['lambda'],
+            'omega': weights['omega'],
+            'beta': beta,
+            'vals': np.array([weights['val']], dtype=np.float64)
+        }
+    
     while t < max_iter and (t < 2 or abs(vals[t-2] - vals[t-1]) > min_decrease**2):
         t += 1
         
         # Update beta with gradient step
-        if X.shape[2] > 0:
+        if update_beta and X.shape[2] > 0:
             grad_beta = np.zeros(X.shape[2])
             for i in range(X.shape[2]):
                 Xi = X[:, :, i]

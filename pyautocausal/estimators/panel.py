@@ -82,7 +82,7 @@ def _panel_formula(spec: CausalSpec, *, include_fe: bool = True) -> str:
         return str(spec.formula)
     if "formula" in spec.options and spec.options["formula"]:
         return str(spec.options["formula"])
-    base = default_formula(spec)
+    base = default_formula(spec, infer_controls=False)
     if include_fe:
         return f"{base} + EntityEffects + TimeEffects"
     return base
