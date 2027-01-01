@@ -9,10 +9,11 @@ from typing import Any, Optional
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 from pyautocausal._backends.synthcontrol.SyntheticControlMethods import Synth
 from pyautocausal._backends.synthdid.synthdid import synthdid_estimate
-from pyautocausal._backends.synthdid.utils import panel_matrices
+from pyautocausal._backends.synthdid.utils import contract3, panel_matrices
 from pyautocausal._backends.synthdid.vcov import synthdid_se
 from pyautocausal.core.results import EffectEstimate, EstimationResult, InferenceStatus
 from pyautocausal.core.spec import CausalSpec
@@ -22,7 +23,32 @@ from ._helpers import explicit_controls, legacy_spec_to_causal_spec
 
 def _extract_sdid_matrices(spec: CausalSpec):
     if all(k in spec.options for k in ("Y", "N0", "T0")):
-        return spec.options["Y"], int(spec.options["N0"]), int(spec.options["T0"]), spec.options.get("X")
+        Y = spec.options["Y"]
+        N0 = int(spec.options["N0"])
+        T0 = int(spec.options["T0"])
+        X = spec.options.get("X")
+        donor_labels: Optional[list[str]] = None
+        if spec.options.get("donor_labels") is not None:
+            donor_labels = [str(u) for u in spec.options["donor_labels"]]
+        elif spec.options.get("Y_df") is not None:
+            donor_labels = [str(u) for u in spec.options["Y_df"].index[:N0]]
+        elif (
+            spec.schema.is_panel
+            and spec.schema.unit is not None
+            and spec.data is not None
+            and not spec.data.empty
+            and spec.schema.unit in spec.data.columns
+            and spec.schema.primary_treatment in spec.data.columns
+        ):
+            unit_col = spec.schema.unit
+            treat_col = spec.schema.primary_treatment
+            treated_set = set(spec.data.loc[spec.data[treat_col] == 1, unit_col].unique())
+            control_units = [u for u in np.sort(spec.data[unit_col].unique()) if u not in treated_set]
+            if len(control_units) == N0:
+                donor_labels = [str(u) for u in control_units]
+        if donor_labels is None or len(donor_labels) != N0:
+            donor_labels = [str(i) for i in range(N0)]
+        return Y, N0, T0, X, donor_labels
     if not spec.schema.is_panel or spec.schema.unit is None or spec.schema.time is None:
         raise ValueError("SynthDID requires panel data with unit and time columns")
     pm = panel_matrices(
@@ -32,21 +58,25 @@ def _extract_sdid_matrices(spec: CausalSpec):
         outcome=spec.schema.outcome,
         treatment=spec.schema.primary_treatment,
     )
+    N0 = int(pm["N0"])
+    T0 = int(pm["T0"])
+    Y_df = pm.get("Y_df")
+    donor_labels = (
+        [str(u) for u in Y_df.index[:N0]] if Y_df is not None else [str(i) for i in range(N0)]
+    )
     X_arr = None
     control_cols = list(explicit_controls(spec))
-    if control_cols:
-        Y_df = pm.get("Y_df")
-        if Y_df is not None:
-            matrices = []
-            for col in control_cols:
-                piv = spec.data.pivot(index=spec.schema.unit, columns=spec.schema.time, values=col)
-                piv = piv.reindex(index=Y_df.index, columns=Y_df.columns)
-                mat = piv.to_numpy(dtype=float)
-                if not np.isfinite(mat).all():
-                    raise ValueError(f"SynthDID covariate '{col}' contains non-finite values")
-                matrices.append(mat)
-            X_arr = np.stack(matrices, axis=2)
-    return pm["Y"], int(pm["N0"]), int(pm["T0"]), X_arr
+    if control_cols and Y_df is not None:
+        matrices = []
+        for col in control_cols:
+            piv = spec.data.pivot(index=spec.schema.unit, columns=spec.schema.time, values=col)
+            piv = piv.reindex(index=Y_df.index, columns=Y_df.columns)
+            mat = piv.to_numpy(dtype=float)
+            if not np.isfinite(mat).all():
+                raise ValueError(f"SynthDID covariate '{col}' contains non-finite values")
+            matrices.append(mat)
+        X_arr = np.stack(matrices, axis=2)
+    return pm["Y"], N0, T0, X_arr, donor_labels
 
 
 @dataclass(frozen=True)
@@ -54,17 +84,23 @@ class SynthDIDEstimator:
     """Synthetic Difference-in-Differences estimator (Arkhangelsky et al., 2021)."""
 
     random_state: Optional[int] = 42
+    replications: int = 200
     name: str = "synthdid"
 
     def fit(self, spec: CausalSpec) -> EstimationResult:
-        Y, N0, T0, X = _extract_sdid_matrices(spec)
+        Y, N0, T0, X, donor_labels = _extract_sdid_matrices(spec)
         estimate = synthdid_estimate(Y, N0, T0, X=X)
 
         N1 = len(Y) - N0
         n_placebo_combos = math.comb(N0, N1) if N0 > N1 else 0
 
         if N0 > N1:
-            inference = synthdid_se(estimate, method="placebo", random_state=self.random_state)
+            inference = synthdid_se(
+                estimate,
+                method="placebo",
+                replications=self.replications,
+                random_state=self.random_state,
+            )
         else:
             inference = {
                 "status": "unavailable",
@@ -78,39 +114,33 @@ class SynthDIDEstimator:
         se_val: Optional[float] = None
         ci_low: Optional[float] = None
         ci_high: Optional[float] = None
+        t_stat: Optional[float] = None
+        p_value: Optional[float] = None
         status = InferenceStatus.UNAVAILABLE
         notes: Optional[str] = None
 
+        raw_se: Any = None
+        raw_ci: Any = None
         if isinstance(inference, dict):
             raw_se = inference.get("se")
-            if raw_se is not None and np.isfinite(float(raw_se)):
-                se_val = float(raw_se)
-                if se_val <= 0.0:
-                    status = InferenceStatus.DEGENERATE
-                    notes = "Placebo standard error is zero or non-positive."
-                else:
-                    ci = inference.get("ci")
-                    if ci is not None and len(ci) == 2:
-                        ci_low, ci_high = float(ci[0]), float(ci[1])
-                    else:
-                        ci_low, ci_high = tau - 1.96 * se_val, tau + 1.96 * se_val
-                    if n_placebo_combos < 20:
-                        status = InferenceStatus.PARTIAL
-                        notes = (
-                            f"Only {n_placebo_combos} unique placebo assignments exist "
-                            f"(N0={N0}, N1={N1}); placebo standard errors are unreliable with few donors."
-                        )
-                    else:
-                        status = InferenceStatus.VALID
-            else:
-                notes = inference.get("reason")
-        elif inference is not None and np.isfinite(float(inference)):
-            se_val = float(inference)
+            raw_ci = inference.get("ci")
+            notes = inference.get("reason")
+        elif inference is not None:
+            raw_se = inference
+
+        if raw_se is not None and np.isfinite(float(raw_se)):
+            se_val = float(raw_se)
+            notes = None
             if se_val <= 0.0:
                 status = InferenceStatus.DEGENERATE
                 notes = "Placebo standard error is zero or non-positive."
             else:
-                ci_low, ci_high = tau - 1.96 * se_val, tau + 1.96 * se_val
+                t_stat = tau / se_val
+                p_value = float(2.0 * stats.norm.sf(abs(t_stat)))
+                if raw_ci is not None and len(raw_ci) == 2:
+                    ci_low, ci_high = float(raw_ci[0]), float(raw_ci[1])
+                else:
+                    ci_low, ci_high = tau - 1.96 * se_val, tau + 1.96 * se_val
                 if n_placebo_combos < 20:
                     status = InferenceStatus.PARTIAL
                     notes = (
@@ -120,12 +150,31 @@ class SynthDIDEstimator:
                 else:
                     status = InferenceStatus.VALID
 
+        Y_adj = np.asarray(Y, dtype=np.float64)
+        X_setup = estimate.setup.get("X")
+        beta = estimate.weights.get("beta")
+        if X_setup is not None and X_setup.size > 0 and beta is not None:
+            Y_adj = Y_adj - contract3(X_setup, np.asarray(beta, dtype=np.float64))
+        omega = np.asarray(estimate.weights["omega"], dtype=np.float64).ravel()
+        lam = np.asarray(estimate.weights["lambda"], dtype=np.float64).ravel()
+        donor_weights = {str(label): float(w) for label, w in zip(donor_labels, omega)}
+        time_weights_nonzero = int(np.sum(lam > 1e-12))
+
+        treated_pre = Y_adj[N0:, :T0].mean(axis=0)
+        synth_pre = omega @ Y_adj[:N0, :T0]
+        pre_diff = treated_pre - synth_pre
+        if estimate.opts.get("omega_intercept", True):
+            pre_diff = pre_diff - np.mean(pre_diff)
+        pre_rmspe = float(np.sqrt(np.mean(pre_diff ** 2)))
+
         effect = EffectEstimate(
             estimand="ATT",
             estimate=tau,
             se=se_val,
             ci_low=ci_low,
             ci_high=ci_high,
+            p_value=p_value,
+            t_stat=t_stat,
             inference_status=status,
             inference_method="placebo",
             notes=notes,
@@ -140,7 +189,11 @@ class SynthDIDEstimator:
                 "T0": T0,
                 "T1": Y.shape[1] - T0,
                 "n_placebo_combos": n_placebo_combos,
+                "replications": self.replications,
                 "random_state": self.random_state,
+                "donor_weights": donor_weights,
+                "time_weights_nonzero": time_weights_nonzero,
+                "pre_rmspe": pre_rmspe,
                 "inference": inference,
             },
             capabilities=frozenset({"ate", "synthetic_control", "weights"}),
@@ -210,9 +263,10 @@ class HainmuellerSynthEstimator:
             random_seed=self.random_state,
         )
 
-        # Compute post-treatment average gap if available
+        # Compute post-treatment average gap and pre-period RMSPE if available
         orig = sc.original_data
         post_gap = float("nan")
+        pre_rmspe = float("nan")
         if hasattr(orig, "treated_outcome_all") and hasattr(orig, "synth_outcome"):
             n_pre = getattr(orig, "periods_pre_treatment", None)
             if n_pre is None and hasattr(orig, "treated_outcome"):
@@ -220,9 +274,20 @@ class HainmuellerSynthEstimator:
             if n_pre is not None:
                 treated_arr = np.asarray(orig.treated_outcome_all, dtype=float).ravel()
                 synth_arr = np.asarray(orig.synth_outcome, dtype=float).ravel()
+                pre_slice = treated_arr[:n_pre] - synth_arr[:n_pre]
+                if len(pre_slice):
+                    pre_rmspe = float(np.sqrt(np.mean(pre_slice ** 2)))
                 post_slice = treated_arr[n_pre:] - synth_arr[n_pre:]
                 if len(post_slice):
                     post_gap = float(np.mean(post_slice))
+
+        donor_weights: dict[str, float] = {}
+        if getattr(orig, "control_units", None) is not None and getattr(orig, "w", None) is not None:
+            w_arr = np.asarray(orig.w, dtype=float).ravel()
+            donor_weights = {
+                str(unit): float(weight)
+                for unit, weight in zip(orig.control_units, w_arr)
+            }
 
         effect = EffectEstimate(
             estimand="post_treatment_average_gap",
@@ -240,6 +305,9 @@ class HainmuellerSynthEstimator:
                 "treatment_period": int(treatment_period) if hasattr(treatment_period, "item") else treatment_period,
                 "penalty": getattr(orig, "pen", None),
                 "random_state": self.random_state,
+                "donor_weights": donor_weights,
+                "time_weights_nonzero": 0,
+                "pre_rmspe": pre_rmspe,
             },
             capabilities=frozenset({"synthetic_control", "weights"}),
             raw_model=sc,

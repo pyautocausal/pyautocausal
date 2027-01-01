@@ -6,6 +6,8 @@ placebo inference additionally assumes comparable noise for donors and treated
 units. Time periods are kept together to preserve within-unit dependence.
 """
 import copy
+import itertools
+import math
 from typing import Any, Dict, Optional
 
 import numpy as np
@@ -32,7 +34,7 @@ def _refit(estimate, units, n_control, *, fixed_weights=False):
     setup = estimate.setup
     opts = copy.deepcopy(estimate.opts)
     if fixed_weights:
-        opts.update(update_omega=False, update_lambda=False)
+        opts.update(update_omega=False, update_lambda=False, update_beta=False)
     weights: Optional[Dict[str, Any]] = {}
     # Only carry over fixed weights; never warm-start free weights from the
     # full-sample fit, which leaks held-out / pseudo-treated post-period outcomes
@@ -43,7 +45,7 @@ def _refit(estimate, units, n_control, *, fixed_weights=False):
         weights['omega'] = _normalize(estimate.weights['omega'][units[:n_control]])
     if not opts.get('update_lambda', True):
         weights['lambda'] = copy.deepcopy(estimate.weights['lambda'])
-    if fixed_weights and estimate.weights.get('beta') is not None:
+    if not opts.get('update_beta', True) and estimate.weights.get('beta') is not None:
         weights['beta'] = copy.deepcopy(estimate.weights['beta'])
     if not weights:
         weights = None
@@ -100,10 +102,23 @@ def placebo_se(estimate: SynthDIDEstimate, replications: int = 200,
     N1 = len(estimate.setup['Y']) - N0
     if N0 <= N1:
         raise ValueError("Placebo inference requires more controls than treated units")
-    rng = np.random.default_rng(random_state)
-    values = np.array([_refit(estimate, rng.permutation(N0), N0 - N1)
-                       for _ in range(replications)])
-    return _result(estimate, np.std(values, ddof=0), alpha,
+    if math.comb(N0, N1) <= replications:
+        values = np.array([
+            _refit(
+                estimate,
+                np.array(
+                    [i for i in range(N0) if i not in set(treated_tuple)] + list(treated_tuple),
+                    dtype=int,
+                ),
+                N0 - N1,
+            )
+            for treated_tuple in itertools.combinations(range(N0), N1)
+        ])
+    else:
+        rng = np.random.default_rng(random_state)
+        values = np.array([_refit(estimate, rng.permutation(N0), N0 - N1)
+                           for _ in range(replications)])
+    return _result(estimate, float(np.std(values, ddof=0)), alpha,
                    'control-unit placebo', placebo_vals=values)
 
 

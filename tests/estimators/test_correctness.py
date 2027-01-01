@@ -323,6 +323,85 @@ def test_synthetic_covariate_solver_matches_official_r_reference():
     assert est.weights['beta'][0] == pytest.approx(.12140539100077039, abs=1e-12)
 
 
+def test_placebo_se_exact_enumeration_is_deterministic_across_seeds():
+    from pyautocausal._backends.synthdid.vcov import _refit
+
+    rng = np.random.default_rng(123)
+    N0, N1, T0, T1 = 4, 2, 5, 2
+    Y = rng.normal(scale=1.5, size=(N0 + N1, T0 + T1)) + np.arange(N0 + N1)[:, None] * 0.4
+    Y[N0:, T0:] += 3.0
+    est = synthdid_estimate(Y, N0, T0)
+
+    # C(4, 2) = 6 <= replications -> exact deterministic enumeration of all 6 assignments
+    res_a = placebo_se(est, replications=10, random_state=1)
+    res_b = placebo_se(est, replications=10, random_state=999)
+    res_exact_bound = placebo_se(est, replications=6, random_state=None)
+
+    assert len(res_a["placebo_vals"]) == 6
+    np.testing.assert_array_equal(res_a["placebo_vals"], res_b["placebo_vals"])
+    np.testing.assert_array_equal(res_a["placebo_vals"], res_exact_bound["placebo_vals"])
+    assert res_a["se"] == pytest.approx(res_b["se"], abs=1e-15)
+    assert res_a["se"] == pytest.approx(float(np.std(res_a["placebo_vals"], ddof=0)), abs=1e-12)
+
+    expected_vals = np.array([
+        _refit(
+            est,
+            np.array([i for i in range(N0) if i not in set(combo)] + list(combo), dtype=int),
+            N0 - N1,
+        )
+        for combo in itertools.combinations(range(N0), N1)
+    ])
+    np.testing.assert_allclose(res_a["placebo_vals"], expected_vals, atol=1e-12)
+
+    # When replications < C(N0, N1), Monte Carlo sampling runs with exact requested count
+    mc_res = placebo_se(est, replications=4, random_state=7)
+    assert len(mc_res["placebo_vals"]) == 4
+
+
+def test_jackknife_se_with_covariates_holds_beta_fixed():
+    from pyautocausal._backends.synthdid.utils import contract3
+
+    rng = np.random.default_rng(92)
+    X = rng.normal(scale=0.25, size=(8, 7, 2))
+    Y = rng.normal(size=(8, 7)) + 1.5 * X[:, :, 0] - 0.8 * X[:, :, 1]
+    Y[5:, 4:] += 2.0
+    est = synthdid_estimate(Y, 5, 4, X=X)
+    beta_full = est.weights["beta"].copy()
+    assert np.linalg.norm(beta_full) > 0
+
+    # Verify update_beta=False keeps beta unchanged on a leave-one-out subsample
+    idx = np.delete(np.arange(8), 0)
+    omega_sub = est.weights["omega"][idx[:4]]
+    omega_sub = omega_sub / omega_sub.sum()
+    fixed_refit = synthdid_estimate(
+        Y[idx], 4, 4, X=X[idx],
+        weights={"omega": omega_sub, "lambda": est.weights["lambda"], "beta": beta_full},
+        update_omega=False, update_lambda=False, update_beta=False,
+        noise_level=0.0,
+    )
+    np.testing.assert_array_equal(fixed_refit.weights["beta"], beta_full)
+
+    # Verify jackknife_se matches exact closed-form fixed-(omega, lambda, beta) LOO values
+    Y_adj = Y - contract3(X, beta_full)
+    lam = est.weights["lambda"]
+    lam_vec = np.concatenate([-lam, np.ones(3) / 3.0])
+    expected_loo = []
+    for i in range(8):
+        keep = np.delete(np.arange(8), i)
+        n0_i = 5 - int(i < 5)
+        n1_i = len(keep) - n0_i
+        w_ctrl = est.weights["omega"][keep[:n0_i]]
+        w_ctrl = w_ctrl / w_ctrl.sum()
+        omega_vec = np.concatenate([-w_ctrl, np.ones(n1_i) / n1_i])
+        expected_loo.append(float(omega_vec @ Y_adj[keep] @ lam_vec))
+    expected_loo_arr = np.asarray(expected_loo)
+    expected_se = float(np.sqrt(7 / 8 * np.sum((expected_loo_arr - expected_loo_arr.mean()) ** 2)))
+
+    jk = jackknife_se(est)
+    np.testing.assert_allclose(jk["jack_vals_units"], expected_loo_arr, atol=1e-12)
+    assert jk["se"] == pytest.approx(expected_se, abs=1e-12)
+
+
 def test_cross_sectional_public_pipeline_keeps_positive_treatment_effect(tmp_path):
     from pyautocausal.pipelines import create_cross_sectional_graph
     rng = np.random.default_rng(4)

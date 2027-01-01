@@ -435,3 +435,96 @@ def test_panel_estimators_do_not_sweep_undeclared_columns_when_controls_is_none(
         CausalSpec(data=cs_df, schema=DatasetSchema(outcome="y", treatment="treat"))
     )
     assert "x1" in ols_imp.diagnostics["formula"] and "x2" in ols_imp.diagnostics["formula"]
+
+
+def test_synthdid_and_hainmueller_expose_diagnostics_and_inference_fields():
+    from scipy import stats
+
+    rng = np.random.default_rng(2026)
+    rows = []
+    # 10 donors (u0..u9) + 2 treated units (u10, u11) -> C(10, 2) = 45 > replications=25
+    for u in range(12):
+        is_tr = u >= 10
+        unit_fe = rng.normal(scale=1.0)
+        for t in range(1, 11):
+            d = int(is_tr and t >= 8)
+            y = unit_fe + 0.4 * t + 3.5 * d + rng.normal(scale=0.5)
+            rows.append({"id_unit": f"u{u}", "t": t, "treat": d, "y": y})
+    df = pd.DataFrame(rows)
+    spec = CausalSpec(
+        data=df,
+        schema=DatasetSchema(outcome="y", treatment="treat", unit="id_unit", time="t"),
+        design="synthdid",
+    )
+
+    sdid_res = est.SynthDIDEstimator(random_state=42, replications=25).fit(spec)
+    eff = sdid_res.primary_effect
+    assert eff is not None
+    assert eff.se is not None and eff.se > 0
+    assert eff.t_stat == pytest.approx(eff.estimate / eff.se, abs=1e-12)
+    assert eff.p_value == pytest.approx(float(2.0 * stats.norm.sf(abs(eff.t_stat))), abs=1e-12)
+    assert sdid_res.diagnostics["replications"] == 25
+    assert len(sdid_res.diagnostics["inference"]["placebo_vals"]) == 25
+
+    dw = sdid_res.diagnostics["donor_weights"]
+    assert isinstance(dw, dict) and set(dw.keys()) == {f"u{i}" for i in range(10)}
+    assert all(isinstance(v, float) and v >= 0.0 for v in dw.values())
+    assert sum(dw.values()) == pytest.approx(1.0, abs=1e-9)
+    assert isinstance(sdid_res.diagnostics["time_weights_nonzero"], int)
+    assert 1 <= sdid_res.diagnostics["time_weights_nonzero"] <= 7
+    assert isinstance(sdid_res.diagnostics["pre_rmspe"], float)
+    assert np.isfinite(sdid_res.diagnostics["pre_rmspe"]) and sdid_res.diagnostics["pre_rmspe"] >= 0.0
+
+    # On a noiseless additive panel with unit fixed effects, optimal-intercept pre_rmspe is ~0
+    clean_rows = [
+        {"id_unit": f"u{u}", "t": t, "treat": int(u == 4 and t >= 5), "y": 5.0 * u + 2.0 * t + 4.0 * int(u == 4 and t >= 5)}
+        for u in range(5)
+        for t in range(1, 8)
+    ]
+    clean_spec = CausalSpec(
+        data=pd.DataFrame(clean_rows),
+        schema=DatasetSchema(outcome="y", treatment="treat", unit="id_unit", time="t"),
+        design="synthdid",
+    )
+    clean_res = est.SynthDIDEstimator(random_state=42).fit(clean_spec)
+    assert clean_res.diagnostics["pre_rmspe"] == pytest.approx(0.0, abs=1e-10)
+
+    # Unavailable inference leaves t_stat and p_value as None
+    unavail_rows = [
+        {"id_unit": f"u{u}", "t": t, "treat": int(u >= 2 and t >= 5), "y": u + t + 3.0 * int(u >= 2 and t >= 5)}
+        for u in range(4)
+        for t in range(1, 8)
+    ]
+    unavail_res = est.SynthDIDEstimator(random_state=42).fit(
+        CausalSpec(
+            data=pd.DataFrame(unavail_rows),
+            schema=DatasetSchema(outcome="y", treatment="treat", unit="id_unit", time="t"),
+            design="synthdid",
+        )
+    )
+    assert unavail_res.primary_effect is not None
+    assert unavail_res.primary_effect.t_stat is None
+    assert unavail_res.primary_effect.p_value is None
+
+    # Hainmueller SC exposes donor_weights, time_weights_nonzero=0, and weighted pre_rmspe
+    sc_rows = []
+    for u in range(6):
+        for t in range(1, 8):
+            d = int(u == 2 and t >= 5)
+            y = 10.0 + u + 0.5 * t + 3.0 * d + rng.normal(scale=0.05)
+            sc_rows.append({"id_unit": f"u{u}", "t": t, "treat": d, "y": y})
+    sc_spec = CausalSpec(
+        data=pd.DataFrame(sc_rows),
+        schema=DatasetSchema(outcome="y", treatment="treat", unit="id_unit", time="t"),
+        design="synthetic_control",
+    )
+    sc_res = est.HainmuellerSynthEstimator(n_optim=2, random_state=42).fit(sc_spec)
+    sc_dw = sc_res.diagnostics["donor_weights"]
+    assert isinstance(sc_dw, dict) and set(sc_dw.keys()) == {"u0", "u1", "u3", "u4", "u5"}
+    assert all(isinstance(v, float) and v >= -1e-9 for v in sc_dw.values())
+    assert sum(sc_dw.values()) == pytest.approx(1.0, abs=1e-6)
+    assert sc_res.diagnostics["time_weights_nonzero"] == 0
+    assert isinstance(sc_res.diagnostics["pre_rmspe"], float)
+    assert sc_res.diagnostics["pre_rmspe"] == pytest.approx(
+        float(sc_res.raw_model.original_data.rmspe_df["pre_rmspe"].iloc[0]), abs=1e-12
+    )

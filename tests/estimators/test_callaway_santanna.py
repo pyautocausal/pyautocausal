@@ -188,11 +188,14 @@ def test_cs_control_group_aliases_and_single_never_treated_validation():
     from pyautocausal.estimators import CallawaySantAnnaEstimator
     from pyautocausal.pipelines.library.conditions import has_sufficient_never_treated_units
 
-    # Control group alias normalization
+    # Control group alias normalization and type-safe validation
     assert CallawaySantAnnaEstimator(control_group="nevertreated").control_group == "never_treated"
     assert CallawaySantAnnaEstimator(control_group="notyettreated").control_group == "not_yet_treated"
     with pytest.raises(ValueError, match="control_group"):
         CallawaySantAnnaEstimator(control_group="invalid")
+    for bad_cg in (["nevertreated"], None, 123):
+        with pytest.raises(ValueError, match="control_group"):
+            CallawaySantAnnaEstimator(control_group=bad_cg)  # type: ignore[arg-type]
 
     # Alias produces identical results to canonical name
     data = staggered_panel()

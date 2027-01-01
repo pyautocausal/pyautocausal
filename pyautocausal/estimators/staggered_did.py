@@ -155,6 +155,11 @@ class CallawaySantAnnaEstimator:
     name: str = "callaway_santanna"
 
     def __post_init__(self) -> None:
+        if not isinstance(self.control_group, str):
+            raise ValueError(
+                "control_group must be a string: 'never_treated' (alias 'nevertreated') "
+                "or 'not_yet_treated' (alias 'notyettreated')"
+            )
         normalized = _CONTROL_GROUP_ALIASES.get(self.control_group)
         if normalized is None:
             raise ValueError(

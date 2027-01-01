@@ -47,7 +47,8 @@ def synthdid_estimate(Y: np.ndarray,
                      min_decrease: Optional[float] = None,
                      max_iter: int = 10000,
                      sparsify: Optional[Callable] = sparsify_function,
-                     max_iter_pre_sparsify: int = 100) -> SynthDIDEstimate:
+                     max_iter_pre_sparsify: int = 100,
+                     update_beta: Optional[bool] = None) -> SynthDIDEstimate:
     """
     Computes the synthetic diff-in-diff estimate for an average treatment effect on a treated block.
     
@@ -124,6 +125,11 @@ def synthdid_estimate(Y: np.ndarray,
                 if not (np.isclose(value.sum(), 1) or (key == 'lambda' and value.sum() == 0)):
                     raise ValueError(f"{key} weights must sum to one")
                 weights[key] = value
+        if weights.get('beta') is not None:
+            beta_val = np.asarray(weights['beta'], dtype=float)
+            if beta_val.shape != (X.shape[2],) or not np.isfinite(beta_val).all():
+                raise ValueError("Invalid beta weights")
+            weights['beta'] = beta_val
 
     # Resolve fixed versus fitted weights before deciding whether noise is
     # needed. Ordinary two-period DiD has no pretreatment differences, but
@@ -134,10 +140,14 @@ def synthdid_estimate(Y: np.ndarray,
         update_lambda = weights.get('lambda') is None
     if update_omega is None:
         update_omega = weights.get('omega') is None
+    if update_beta is None:
+        update_beta = weights.get('beta') is None
     if not update_lambda and weights.get('lambda') is None:
         raise ValueError("Either update_lambda must be True or weights['lambda'] must be provided")
     if not update_omega and weights.get('omega') is None:
         raise ValueError("Either update_omega must be True or weights['omega'] must be provided")
+    if not update_beta and X.shape[2] > 0 and weights.get('beta') is None:
+        raise ValueError("Either update_beta must be True or weights['beta'] must be provided")
 
     # Calculate dimensions
     N1 = Y.shape[0] - N0
@@ -145,7 +155,7 @@ def synthdid_estimate(Y: np.ndarray,
     
     # Set default noise level
     if noise_level is None:
-        if not update_lambda and not update_omega and X.shape[2] == 0:
+        if not update_lambda and not update_omega and (X.shape[2] == 0 or not update_beta):
             noise_level = 0.0
         else:
             diffs = np.diff(Y[:N0, :T0], axis=1)
@@ -254,7 +264,8 @@ def synthdid_estimate(Y: np.ndarray,
             omega_init=weights.get('omega'),
             beta_init=weights.get('beta'),
             update_lambda=update_lambda,
-            update_omega=update_omega
+            update_omega=update_omega,
+            update_beta=update_beta
         )
         
         weights = {
@@ -284,6 +295,7 @@ def synthdid_estimate(Y: np.ndarray,
         'lambda_intercept': lambda_intercept,
         'update_omega': update_omega,
         'update_lambda': update_lambda,
+        'update_beta': update_beta,
         'min_decrease': min_decrease,
         'max_iter': max_iter
     }

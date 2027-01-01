@@ -421,7 +421,7 @@ class TestRetainResultEviction:
         observed_alive_during_step2: List[bool] = []
 
         def produce() -> _LargePayload:
-            payload = _LargePayload("dumbo-matrix", 42)
+            payload = _LargePayload("feature-matrix", 42)
             refs["payload"] = weakref.ref(payload)
             return payload
 
