@@ -3,6 +3,7 @@ import sys
 import nbformat
 import numpy as np
 import pandas as pd
+import pytest
 from pyautocausal.orchestration.graph import ExecutableGraph
 from pyautocausal.orchestration.run_context import RunContext
 from pyautocausal.persistence.notebook_export import NotebookExporter
@@ -415,7 +416,6 @@ def test_export_outputs_handles_lossless_parquet_dtype_coercions(tmp_path):
         {
             "label": pd.Series(["a", "b", "c"], dtype="string[pyarrow]"),
             "ts": pd.date_range("2025-01-01", periods=3, freq="D").as_unit("s"),
-            "cat_int": pd.Categorical([1, 2, 1]),
             "y": [1.0, 2.0, 3.0],
         }
     )
@@ -426,6 +426,168 @@ def test_export_outputs_handles_lossless_parquet_dtype_coercions(tmp_path):
     export_outputs(graph, df=df, output_path=tmp_path, include_notebook=True, include_html=True)
     html = (tmp_path / "pipeline_execution.html").read_text(encoding="utf-8")
     assert "<pre>6.0\n</pre>" in html
+
+
+def test_export_outputs_rejects_categorical_to_numeric_parquet_coercion(tmp_path):
+    from pyautocausal import export_outputs
+
+    df = pd.DataFrame({"cat_int": pd.Categorical([1, 2, 1]), "y": [1.0, 2.0, 3.0]})
+    graph = ExecutableGraph().create_input_node("data", pd.DataFrame)
+    graph.create_node("total", lambda data: float(data["y"].sum()), ["data"])
+    graph.fit(data=df)
+
+    with pytest.raises(ValueError, match="cannot be replayed faithfully"):
+        export_outputs(graph, df=df, output_path=tmp_path, include_notebook=True, include_html=False)
+
+
+def test_export_outputs_uses_read_parquet_for_parquet_data_path(tmp_path):
+    from pyautocausal import export_outputs
+
+    df = pd.DataFrame({"y": [1.0, 2.0, 3.0]})
+    pq_path = tmp_path / "input.parquet"
+    df.to_parquet(pq_path)
+
+    graph = ExecutableGraph().create_input_node("data", pd.DataFrame)
+    graph.create_node("total", lambda data: float(data["y"].sum()), ["data"])
+    graph.fit(data=df)
+
+    out_dir = tmp_path / "out"
+    export_outputs(graph, data_path=pq_path, output_path=out_dir, include_notebook=True, include_html=False)
+    nb = nbformat.read(out_dir / "pipeline_execution.ipynb", as_version=4)
+    full_code = "\n".join(c.source for c in nb.cells if c.cell_type == "code")
+    assert "pd.read_parquet(" in full_code
+    assert "pd.read_csv(" not in full_code
+
+
+def test_notebook_never_emits_from_main_imports_for_parameters_or_locals(tmp_path, monkeypatch):
+    import __main__
+
+    monkeypatch.setattr(__main__, "df", "sentinel_global", raising=False)
+
+    def summarize(df: pd.DataFrame) -> float:
+        total = float(df["y"].sum())
+        return total
+
+    summarize.__module__ = "__main__"
+    df_in = pd.DataFrame({"y": [1.0, 2.0, 3.0]})
+    graph = ExecutableGraph().create_input_node("df", pd.DataFrame)
+    graph.create_node("summarize", summarize, ["df"])
+    graph.fit(df=df_in)
+
+    nb_path = tmp_path / "main_func.ipynb"
+    NotebookExporter(graph).export_notebook(nb_path)
+    nb = nbformat.read(nb_path, as_version=4)
+    full_code = "\n".join(c.source for c in nb.cells if c.cell_type == "code")
+    assert "from __main__ import" not in full_code
+
+
+def test_executive_summary_and_results_respect_ci_level_and_escape_markdown(tmp_path):
+    from pyautocausal import CausalSpec, DatasetSchema
+    from pyautocausal.core.results import EffectEstimate, EstimationResult, InferenceStatus
+
+    dummy_spec = CausalSpec(
+        data=pd.DataFrame({"y": [1.0, 2.0], "t": [0, 1], "u": [1, 2]}),
+        schema=DatasetSchema(outcome="y", treatment="t", unit="u"),
+        design="cross_sectional",
+    )
+    eff_90 = EffectEstimate(
+        estimand="ATT",
+        estimate=2.0,
+        se=0.5,
+        ci_low=1.18,
+        ci_high=2.82,
+        p_value=0.0001,
+        ci_level=0.90,
+        inference_status=InferenceStatus.VALID,
+        label="arm | <img onerror=1>",
+    )
+    eff_95 = EffectEstimate(
+        estimand="ATE",
+        estimate=1.0,
+        se=0.25,
+        ci_low=0.51,
+        ci_high=1.49,
+        p_value=0.0001,
+        ci_level=0.95,
+        inference_status=InferenceStatus.VALID,
+        label="second",
+    )
+    res_single = EstimationResult(
+        method="demo",
+        spec=dummy_spec,
+        primary_effect=eff_90,
+        effects=(eff_90,),
+        diagnostics={"warnings": ["bad | <script>x</script>"]},
+    )
+    md_single = res_single.to_markdown()
+    assert "90% CI" in md_single
+    assert "95% CI" not in md_single
+    assert "<img" not in md_single
+    assert "<script>" not in md_single
+    assert "\\|" in md_single
+
+    res_mixed = EstimationResult(
+        method="demo", spec=dummy_spec, primary_effect=eff_90, effects=(eff_90, eff_95)
+    )
+    md_mixed = res_mixed.to_markdown()
+    assert "| CI |" in md_mixed
+    assert "(90%)" in md_mixed and "(95%)" in md_mixed
+
+    graph = ExecutableGraph().configure_runtime()
+    graph.create_node("fit", lambda: res_single)
+    graph.execute_graph()
+    nb_path = tmp_path / "ci90.ipynb"
+    NotebookExporter(graph).export_notebook(nb_path)
+    nb = nbformat.read(nb_path, as_version=4)
+    summary_md = nb.cells[1].source
+    assert "90% CI" in summary_md
+    assert "95% CI" not in summary_md
+    assert "<img" not in summary_md
+
+
+def test_context_serialization_handles_flag_array_nan_and_cycles(monkeypatch):
+    import dataclasses
+    import enum
+    import types
+
+    mod_name = "custom_ser_pkg.cfg"
+    pkg = types.ModuleType("custom_ser_pkg")
+    submod = types.ModuleType(mod_name)
+
+    class Perm(enum.Flag):
+        R = 1
+        W = 2
+
+    @dataclasses.dataclass
+    class Cfg:
+        arr: np.ndarray = dataclasses.field(default_factory=lambda: np.array([1, 2]))
+        tol: float = float("nan")
+        perm: Perm = Perm.R
+
+    Perm.__module__ = mod_name
+    Cfg.__module__ = mod_name
+    submod.Perm = Perm  # type: ignore[attr-defined]
+    submod.Cfg = Cfg  # type: ignore[attr-defined]
+    pkg.cfg = submod  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "custom_ser_pkg", pkg)
+    monkeypatch.setitem(sys.modules, mod_name, submod)
+
+    graph = ExecutableGraph()
+    exporter = NotebookExporter(graph, portable_packages=("pyautocausal", "custom_ser_pkg"))
+
+    # Array default_factory + NaN default + combined Flag
+    expr = exporter._context_value_expression(Cfg(perm=Perm.R | Perm.W))
+    assert expr == "Cfg(perm=Perm(3))"
+
+    # Non-default array is serialized without raising ValueError on bool(array == array)
+    expr2 = exporter._context_value_expression(Cfg(arr=np.array([3, 4])))
+    assert "arr=" in expr2 and "tol=" not in expr2
+
+    # Circular container raises ValueError instead of RecursionError
+    cyclic: list = []
+    cyclic.append(cyclic)
+    with pytest.raises(ValueError, match="Circular reference"):
+        exporter._context_value_expression(cyclic)
 
 
 def test_provenance_deduplicates_identical_transformations_across_nodes():

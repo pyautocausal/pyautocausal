@@ -21,7 +21,14 @@ from types import MappingProxyType
 from collections.abc import Mapping
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
-from ..core.results import EstimationResult, _fmt_number, _format_ci
+from ..core.results import (
+    EffectEstimate,
+    EstimationResult,
+    _ci_header_and_cell,
+    _escape_md,
+    _fmt_number,
+    _uniform_ci_pct,
+)
 from ..orchestration.graph import ExecutableGraph
 from ..orchestration.nodes import DecisionNode, InputNode, Node, RouterNode, _BranchingNode
 from ..orchestration.run_result import RunResult
@@ -99,7 +106,7 @@ class NotebookExporter:
 
     def _create_executive_summary(self, new_markdown_cell) -> None:
         """Add a concise executive summary table of estimation results and warnings."""
-        effect_rows: List[str] = []
+        effect_entries: List[Tuple[str, str, EffectEstimate]] = []
         warnings_seen: List[str] = []
         seen_warn_set: set[str] = set()
 
@@ -110,22 +117,14 @@ class NotebookExporter:
             if isinstance(value, EstimationResult):
                 eff = value.primary_effect
                 if eff is not None:
-                    label = eff.label or eff.estimand
-                    if eff.label and eff.label != eff.estimand:
-                        label = f"{eff.label} ({eff.estimand})"
-                    effect_rows.append(
-                        f"| `{node.name}` | `{value.method}` | {label} "
-                        f"| {_fmt_number(eff.estimate)} | {_fmt_number(eff.se)} "
-                        f"| {_format_ci(eff)} | {_fmt_number(eff.p_value, is_pvalue=True)} "
-                        f"| `{eff.inference_status.value}` |"
-                    )
+                    effect_entries.append((node.name, value.method, eff))
                 node_warnings = value.diagnostics.get("warnings")
                 if isinstance(node_warnings, Sequence) and not isinstance(node_warnings, (str, bytes)):
                     for w in node_warnings:
                         ws = str(w)
                         if ws not in seen_warn_set:
                             seen_warn_set.add(ws)
-                            warnings_seen.append(f"`{node.name}`: {ws}")
+                            warnings_seen.append(f"`{_escape_md(node.name)}`: {_escape_md(ws)}")
             elif isinstance(value, Mapping):
                 node_warnings = value.get("warnings")
                 if isinstance(node_warnings, Sequence) and not isinstance(node_warnings, (str, bytes)):
@@ -133,7 +132,7 @@ class NotebookExporter:
                         ws = str(w)
                         if ws not in seen_warn_set:
                             seen_warn_set.add(ws)
-                            warnings_seen.append(f"`{node.name}`: {ws}")
+                            warnings_seen.append(f"`{_escape_md(node.name)}`: {_escape_md(ws)}")
 
         ctx_lines: List[str] = []
         if self.graph.run_context is not None:
@@ -157,21 +156,33 @@ class NotebookExporter:
                 ):
                     val = raw_ctx.get(key)
                     if val is not None and val != "" and val != ():
-                        ctx_lines.append(f"`{key}`={val!r}")
+                        ctx_lines.append(f"`{_escape_md(key)}`={_escape_md(repr(val))}")
 
-        if not effect_rows and not ctx_lines and not warnings_seen:
+        if not effect_entries and not ctx_lines and not warnings_seen:
             return
 
         lines = ["## Executive Summary", ""]
         if ctx_lines:
             lines.append("**Configuration:** " + " · ".join(ctx_lines))
             lines.append("")
-        if effect_rows:
+        if effect_entries:
+            uniform_pct = _uniform_ci_pct([eff for _, _, eff in effect_entries])
+            ci_header = f"{uniform_pct}% CI" if uniform_pct is not None else "CI"
             lines.append(
-                "| Node | Method | Estimand | Estimate | SE | 95% CI | p-value | Status |"
+                f"| Node | Method | Estimand | Estimate | SE | {ci_header} | p-value | Status |"
             )
             lines.append("|---|---|---|---:|---:|---|---:|---|")
-            lines.extend(effect_rows)
+            for node_name, method_name, eff in effect_entries:
+                label = eff.label or eff.estimand
+                if eff.label and eff.label != eff.estimand:
+                    label = f"{eff.label} ({eff.estimand})"
+                ci_cell = _ci_header_and_cell(eff, uniform_ci_pct=uniform_pct)
+                lines.append(
+                    f"| `{_escape_md(node_name)}` | `{_escape_md(method_name)}` | {_escape_md(label)} "
+                    f"| {_fmt_number(eff.estimate)} | {_fmt_number(eff.se)} "
+                    f"| {ci_cell} | {_fmt_number(eff.p_value, is_pvalue=True)} "
+                    f"| `{_escape_md(eff.inference_status.value)}` |"
+                )
             lines.append("")
         if warnings_seen:
             lines.append("**Diagnostic Warnings:**")
@@ -252,15 +263,49 @@ class NotebookExporter:
 
             source = textwrap.dedent(inspect.getsource(func))
             tree = ast.parse(source)
+            bound_names: set[str] = set()
             used_names: set[str] = set()
             for node in ast.walk(tree):
-                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                    used_names.add(node.id)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    bound_names.add(node.name)
+                    all_args = [
+                        *node.args.posonlyargs,
+                        *node.args.args,
+                        *node.args.kwonlyargs,
+                    ]
+                    if node.args.vararg is not None:
+                        all_args.append(node.args.vararg)
+                    if node.args.kwarg is not None:
+                        all_args.append(node.args.kwarg)
+                    for arg in all_args:
+                        bound_names.add(arg.arg)
+                elif isinstance(node, ast.Lambda):
+                    all_args = [
+                        *node.args.posonlyargs,
+                        *node.args.args,
+                        *node.args.kwonlyargs,
+                    ]
+                    if node.args.vararg is not None:
+                        all_args.append(node.args.vararg)
+                    if node.args.kwarg is not None:
+                        all_args.append(node.args.kwarg)
+                    for arg in all_args:
+                        bound_names.add(arg.arg)
+                elif isinstance(node, ast.Name):
+                    if isinstance(node.ctx, (ast.Store, ast.Del)):
+                        bound_names.add(node.id)
+                    elif isinstance(node.ctx, ast.Load):
+                        used_names.add(node.id)
+                elif isinstance(node, ast.ExceptHandler) and node.name:
+                    bound_names.add(node.name)
+                elif isinstance(node, ast.alias):
+                    bound_names.add(node.asname or node.name.split(".")[0])
                 elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
                     used_names.add(node.value.id)
 
             builtin_names = set(dir(builtins))
-            for name in used_names:
+            module_name = getattr(module, "__name__", None) if module is not None else None
+            for name in used_names - bound_names:
                 if name in ("self", "cls") or name in builtin_names:
                     continue
                 if name in import_mapping:
@@ -269,21 +314,22 @@ class NotebookExporter:
                 if module is not None and hasattr(module, name):
                     obj = getattr(module, name)
                     if inspect.ismodule(obj):
-                        self.needed_imports.add(f"import {obj.__name__}")
+                        if obj.__name__ != "__main__":
+                            self.needed_imports.add(f"import {obj.__name__}")
                     elif hasattr(obj, "__module__") and obj.__module__:
                         obj_module = obj.__module__
-                        if obj_module == "builtins":
+                        if obj_module in ("builtins", "__main__"):
                             continue
                         try:
                             if inspect.isclass(obj) or inspect.isfunction(obj) or callable(obj):
                                 self.needed_imports.add(f"from {obj_module} import {name}")
-                            else:
-                                self.needed_imports.add(f"from {module.__name__} import {name}")
+                            elif module_name and module_name != "__main__":
+                                self.needed_imports.add(f"from {module_name} import {name}")
                         except Exception:
                             self.needed_imports.add(f"import {obj_module}")
-                    elif getattr(module, "__name__", None):
-                        # Import module-level constants/globals referenced by inlined functions
-                        self.needed_imports.add(f"from {module.__name__} import {name}")
+                    elif module_name and module_name != "__main__":
+                        # Import module-level constants/globals from importable modules
+                        self.needed_imports.add(f"from {module_name} import {name}")
         except Exception as e:
             self.needed_imports.add(f"# Import analysis failed: {str(e)}")
 
@@ -350,16 +396,6 @@ class NotebookExporter:
             for pkg in self.portable_packages
         )
 
-    def _portable_function_definition(self, func: Callable, node_name: str) -> Optional[str]:
-        """Import functions from configured portable packages instead of inlining source."""
-        imported = self._portable_callable_name(func, node_name)
-        if imported is not None:
-            return (
-                f"def {node_name}_function(**kwargs):\n"
-                f"    return {imported}(**kwargs)"
-            )
-        return None
-
     def _get_function_name_from_string(self, function_string: str) -> str:
         try:
             tree = ast.parse(function_string)
@@ -398,7 +434,9 @@ class NotebookExporter:
             available.update(outputs)
         return available
 
-    def _context_value_expression(self, value: Any) -> str:
+    def _context_value_expression(
+        self, value: Any, *, _seen: frozenset[int] = frozenset()
+    ) -> str:
         """Create a typed literal expression for run-context values without pickling."""
         import datetime
         import math
@@ -509,16 +547,33 @@ class NotebookExporter:
             )
             return expression + "[()]" if isinstance(value, np.generic) else expression
         if type(value) is tuple:
-            contents = ", ".join(self._context_value_expression(item) for item in value)
+            if id(value) in _seen:
+                raise ValueError("Circular reference detected while exporting tuple")
+            next_seen = _seen | {id(value)}
+            contents = ", ".join(
+                self._context_value_expression(item, _seen=next_seen) for item in value
+            )
             return "(" + contents + ("," if len(value) == 1 else "") + ")"
         if type(value) is list:
-            return "[" + ", ".join(self._context_value_expression(item) for item in value) + "]"
+            if id(value) in _seen:
+                raise ValueError("Circular reference detected while exporting list")
+            next_seen = _seen | {id(value)}
+            return (
+                "["
+                + ", ".join(self._context_value_expression(item, _seen=next_seen) for item in value)
+                + "]"
+            )
         if type(value) in (dict, MappingProxyType):
+            if id(value) in _seen:
+                raise ValueError(
+                    f"Circular reference detected while exporting {type(value).__name__}"
+                )
+            next_seen = _seen | {id(value)}
             return (
                 "{"
                 + ", ".join(
-                    f"{self._context_value_expression(key)}: "
-                    f"{self._context_value_expression(item)}"
+                    f"{self._context_value_expression(key, _seen=next_seen)}: "
+                    f"{self._context_value_expression(item, _seen=next_seen)}"
                     for key, item in value.items()
                 )
                 + "}"
@@ -526,10 +581,16 @@ class NotebookExporter:
         if type(value) is set:
             if not value:
                 return "set()"
-            items = [self._context_value_expression(item) for item in value]
+            if id(value) in _seen:
+                raise ValueError("Circular reference detected while exporting set")
+            next_seen = _seen | {id(value)}
+            items = [self._context_value_expression(item, _seen=next_seen) for item in value]
             return "{" + ", ".join(sorted(items)) + "}"
         if type(value) is frozenset:
-            items = [self._context_value_expression(item) for item in value]
+            if id(value) in _seen:
+                raise ValueError("Circular reference detected while exporting frozenset")
+            next_seen = _seen | {id(value)}
+            items = [self._context_value_expression(item, _seen=next_seen) for item in value]
             return "frozenset([" + ", ".join(sorted(items)) + "])"
         if isinstance(value, Path):
             path_cls = self._register_portable_import("pathlib", "Path")
@@ -543,9 +604,15 @@ class NotebookExporter:
                     resolved = None
                 if resolved is cls:
                     enum_name = self._register_portable_import(cls.__module__, cls.__name__)
-                    return f"{enum_name}.{value.name}"
-            return self._context_value_expression(value.value)
+                    if value.name and value.name.isidentifier():
+                        return f"{enum_name}.{value.name}"
+                    return f"{enum_name}({self._context_value_expression(value.value, _seen=_seen)})"
+            return self._context_value_expression(value.value, _seen=_seen)
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            if id(value) in _seen:
+                raise ValueError(
+                    f"Circular reference detected while exporting {type(value).__name__}"
+                )
             cls = type(value)
             if self._is_portable_module(cls.__module__):
                 try:
@@ -553,6 +620,7 @@ class NotebookExporter:
                 except Exception:
                     resolved = None
                 if resolved is cls:
+                    next_seen = _seen | {id(value)}
                     cls_name = self._register_portable_import(cls.__module__, cls.__name__)
                     field_parts: List[str] = []
                     for f in dataclasses.fields(value):
@@ -562,15 +630,37 @@ class NotebookExporter:
                         skip = False
                         try:
                             if f.default is not dataclasses.MISSING:
-                                skip = type(field_val) is type(f.default) and field_val == f.default
+                                default_val = f.default
+                                has_default = True
                             elif f.default_factory is not dataclasses.MISSING:
                                 default_val = f.default_factory()
-                                skip = type(field_val) is type(default_val) and field_val == default_val
+                                has_default = True
+                            else:
+                                default_val = None
+                                has_default = False
+                            if has_default and type(field_val) is type(default_val):
+                                if (
+                                    isinstance(field_val, float)
+                                    and isinstance(default_val, float)
+                                    and math.isnan(field_val)
+                                    and math.isnan(default_val)
+                                ):
+                                    skip = True
+                                elif isinstance(field_val, np.ndarray) and isinstance(
+                                    default_val, np.ndarray
+                                ):
+                                    skip = (
+                                        field_val.dtype == default_val.dtype
+                                        and np.array_equal(field_val, default_val, equal_nan=True)
+                                    )
+                                else:
+                                    eq = field_val == default_val
+                                    skip = bool(eq)
                         except Exception:
                             skip = False
                         if skip:
                             continue
-                        expr = self._context_value_expression(field_val)
+                        expr = self._context_value_expression(field_val, _seen=next_seen)
                         field_parts.append(f"{f.name}={expr}")
                     return f"{cls_name}({', '.join(field_parts)})"
         raise TypeError(

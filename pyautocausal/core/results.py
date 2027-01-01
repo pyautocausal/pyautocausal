@@ -59,6 +59,32 @@ def _scalar_diagnostics(diagnostics: Mapping[str, Any], *, max_items: int = 12) 
     return items
 
 
+def _escape_md(value: Any) -> str:
+    text = str(value).replace("\r", " ").replace("\n", " ")
+    return html.escape(text, quote=False).replace("|", "\\|")
+
+
+def _ci_header_and_cell(eff: EffectEstimate, *, uniform_ci_pct: Optional[int]) -> str:
+    ci_str = _format_ci(eff)
+    if uniform_ci_pct is None and ci_str != "—":
+        return f"{ci_str} ({int(round(eff.ci_level * 100))}%)"
+    return ci_str
+
+
+def _uniform_ci_pct(items: Sequence[EffectEstimate]) -> Optional[int]:
+    levels = {
+        int(round(eff.ci_level * 100))
+        for eff in items
+        if eff.ci_low is not None and eff.ci_high is not None
+    }
+    if len(levels) == 1:
+        return next(iter(levels))
+    if not levels and items:
+        all_levels = {int(round(eff.ci_level * 100)) for eff in items}
+        return next(iter(all_levels)) if len(all_levels) == 1 else None
+    return None
+
+
 class InferenceStatus(str, Enum):
     """Explicit classification of statistical inference validity."""
 
@@ -206,24 +232,25 @@ class EstimationResult:
 
     def to_markdown(self, *, max_rows: int = 25) -> str:
         """Render a concise, human- and agent-parseable Markdown summary."""
-        lines = [f"### Estimation Result (`{self.method}`)"]
+        lines = [f"### Estimation Result (`{_escape_md(self.method)}`)"]
         meta_parts: list[str] = []
         if self.spec is not None:
-            meta_parts.append(f"design=`{self.spec.design}`")
+            meta_parts.append(f"design=`{_escape_md(self.spec.design)}`")
             meta_parts.append(f"rows={len(self.spec.data):,}")
             if self.spec.schema.outcome:
-                meta_parts.append(f"outcome=`{self.spec.schema.outcome}`")
+                meta_parts.append(f"outcome=`{_escape_md(self.spec.schema.outcome)}`")
             if self.spec.schema.treatment:
-                meta_parts.append(f"treatment=`{self.spec.schema.treatment}`")
+                meta_parts.append(f"treatment=`{_escape_md(self.spec.schema.treatment)}`")
         if meta_parts:
             lines.append(" | ".join(meta_parts))
             lines.append("")
 
         items, overflow = self._display_effects(max_rows=max_rows)
         if items:
-            ci_pct = int(round(items[0].ci_level * 100))
+            uniform_pct = _uniform_ci_pct(items)
+            ci_header = f"{uniform_pct}% CI" if uniform_pct is not None else "CI"
             lines.append(
-                f"| Label / Estimand | Estimate | SE | {ci_pct}% CI | p-value | Status |"
+                f"| Label / Estimand | Estimate | SE | {ci_header} | p-value | Status |"
             )
             lines.append("|---|---:|---:|---|---:|---|")
             for eff in items:
@@ -231,9 +258,9 @@ class EstimationResult:
                 if eff.label and eff.label != eff.estimand:
                     label = f"{eff.label} ({eff.estimand})"
                 lines.append(
-                    f"| {label} | {_fmt_number(eff.estimate)} | {_fmt_number(eff.se)} "
-                    f"| {_format_ci(eff)} | {_fmt_number(eff.p_value, is_pvalue=True)} "
-                    f"| `{eff.inference_status.value}` |"
+                    f"| {_escape_md(label)} | {_fmt_number(eff.estimate)} | {_fmt_number(eff.se)} "
+                    f"| {_ci_header_and_cell(eff, uniform_ci_pct=uniform_pct)} | {_fmt_number(eff.p_value, is_pvalue=True)} "
+                    f"| `{_escape_md(eff.inference_status.value)}` |"
                 )
             if overflow > 0:
                 lines.append(f"\n*... and {overflow} additional effect rows.*")
@@ -241,14 +268,17 @@ class EstimationResult:
         diag_items = _scalar_diagnostics(self.diagnostics)
         if diag_items:
             lines.append("")
-            lines.append("**Key diagnostics:** " + " · ".join(f"`{k}`={v}" for k, v in diag_items))
+            lines.append(
+                "**Key diagnostics:** "
+                + " · ".join(f"`{_escape_md(k)}`={_escape_md(v)}" for k, v in diag_items)
+            )
 
         warnings = self.diagnostics.get("warnings")
         if isinstance(warnings, Sequence) and not isinstance(warnings, (str, bytes)) and warnings:
             lines.append("")
             lines.append("**Warnings:**")
             for warning in warnings:
-                lines.append(f"- {warning}")
+                lines.append(f"- {_escape_md(warning)}")
 
         return "\n".join(lines)
 
@@ -279,14 +309,15 @@ class EstimationResult:
             )
 
         if items:
-            ci_pct = int(round(items[0].ci_level * 100))
+            uniform_pct = _uniform_ci_pct(items)
+            ci_header = f"{uniform_pct}% CI" if uniform_pct is not None else "CI"
             parts.append(
                 '<table style="border-collapse: collapse; font-size: 0.9em;">'
                 "<thead><tr>"
                 '<th style="text-align:left; padding:4px 8px; border-bottom:1px solid #ccc;">Estimand</th>'
                 '<th style="text-align:right; padding:4px 8px; border-bottom:1px solid #ccc;">Estimate</th>'
                 '<th style="text-align:right; padding:4px 8px; border-bottom:1px solid #ccc;">SE</th>'
-                f'<th style="text-align:left; padding:4px 8px; border-bottom:1px solid #ccc;">{ci_pct}% CI</th>'
+                f'<th style="text-align:left; padding:4px 8px; border-bottom:1px solid #ccc;">{ci_header}</th>'
                 '<th style="text-align:right; padding:4px 8px; border-bottom:1px solid #ccc;">p-value</th>'
                 '<th style="text-align:left; padding:4px 8px; border-bottom:1px solid #ccc;">Status</th>'
                 "</tr></thead><tbody>"
@@ -295,12 +326,13 @@ class EstimationResult:
                 label = eff.label or eff.estimand
                 if eff.label and eff.label != eff.estimand:
                     label = f"{eff.label} ({eff.estimand})"
+                ci_cell = _ci_header_and_cell(eff, uniform_ci_pct=uniform_pct)
                 parts.append(
                     "<tr>"
                     f'<td style="padding:4px 8px; border-bottom:1px solid #eee;">{html.escape(str(label))}</td>'
                     f'<td style="text-align:right; padding:4px 8px; border-bottom:1px solid #eee;">{html.escape(_fmt_number(eff.estimate))}</td>'
                     f'<td style="text-align:right; padding:4px 8px; border-bottom:1px solid #eee;">{html.escape(_fmt_number(eff.se))}</td>'
-                    f'<td style="padding:4px 8px; border-bottom:1px solid #eee;">{html.escape(_format_ci(eff))}</td>'
+                    f'<td style="padding:4px 8px; border-bottom:1px solid #eee;">{html.escape(ci_cell)}</td>'
                     f'<td style="text-align:right; padding:4px 8px; border-bottom:1px solid #eee;">{html.escape(_fmt_number(eff.p_value, is_pvalue=True))}</td>'
                     f'<td style="padding:4px 8px; border-bottom:1px solid #eee;"><code>{html.escape(eff.inference_status.value)}</code></td>'
                     "</tr>"
