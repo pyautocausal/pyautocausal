@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "pyautocausal"
-version = "0.2.0"
+version = "0.2.1"
 description = "Automated causal inference pipelines for data scientists"
 authors = ["Nicholas Topousis <nicktopousis@gmail.com>", "Yogam Tchokni <yogamtchokni@gmail.com >"]
 license = "MIT"
