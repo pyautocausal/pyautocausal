@@ -2,13 +2,13 @@
 
 Python pipelines for fitting and reporting causal-inference models. PyAutoCausal provides data checks, graph execution, panel estimators and notebook exports. Choosing a statistical model does not establish its identifying assumptions: users must justify treatment assignment, covariate choice, parallel trends and the relevant comparison group.
 
-Python **3.10–3.14** is supported. The package remains alpha software. Version **0.2.1** is the current release (building on [0.2.0](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.2.0) and the [0.1.2 correctness fixes](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.1.2)). Read the [changelog](CHANGELOG.md) before upgrading, and rerun affected analyses from 0.1.0 or 0.1.1.
+Python **3.10–3.14** is supported. The package remains alpha software. Version **0.2.2** is the current release (building on [0.2.1](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.2.1), [0.2.0](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.2.0) and the [0.1.2 correctness fixes](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.1.2)). Read the [changelog](CHANGELOG.md) before upgrading, and rerun affected analyses from 0.1.0 or 0.1.1.
 
 Start with the [getting-started guide](docs/getting-started.md), or use the [documentation index](docs/README.md) to find data contracts, method limitations and graph APIs.
 
 ## Installation
 
-Install **0.2.1** from PyPI (or from the [GitHub release](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.2.1)) in an environment using Python 3.10–3.14:
+Install **0.2.2** from PyPI (or from the [GitHub release](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.2.2)) in an environment using Python 3.10–3.14:
 
 ```bash
 python -m venv .venv
@@ -19,16 +19,16 @@ source .venv/bin/activate
 Choose the installation that matches your workflow:
 
 ```bash
-python -m pip install 'pyautocausal>=0.2.1'
+python -m pip install 'pyautocausal>=0.2.2'
 # Execute exported notebooks and produce HTML:
-python -m pip install 'pyautocausal[notebooks]>=0.2.1'
+python -m pip install 'pyautocausal[notebooks]>=0.2.2'
 # Optional partially linear DoubleML model:
-python -m pip install 'pyautocausal[doubleml]>=0.2.1'
+python -m pip install 'pyautocausal[doubleml]>=0.2.2'
 # Both optional features:
-python -m pip install 'pyautocausal[all]>=0.2.1'
+python -m pip install 'pyautocausal[all]>=0.2.2'
 ```
 
-Release artifacts and checksums are published on the [v0.2.1 GitHub release](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.2.1) as well as PyPI.
+Release artifacts and checksums are published on the [v0.2.2 GitHub release](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.2.2) as well as PyPI.
 
 The base package supports estimation, saving results, and headless report export (`export_outputs(..., headless=True)`). Generating and executing notebooks (`NotebookExporter` and default `export_outputs`) require `notebooks` or `all`. The `doubleml` extra is only needed for the separate DoubleML wrapper. For a source checkout and tests, see [Contributing](CONTRIBUTING.md).
 
@@ -65,7 +65,7 @@ export_outputs(graph, df=minimum_wage, output_path=output)
 
 The bundled minimum-wage data has columns `id_unit`, `t`, `treat`, `y` and `lpop`. Treatment is zero before adoption and one afterward. The factory builds a graph whose route depends on treatment timing and comparison-unit availability. [Data requirements](docs/data-requirements.md) explain supported designs and cleaning policies.
 
-Open `output/minimum_wage/pipeline_execution.html` for the report. Keep `pipeline_execution.ipynb`, `data.csv.parquet` and `execution_report.json` together: they provide the replayable analysis, typed input snapshot and diagnostics. See [inspecting results and replay](docs/getting-started.md#inspect-results-and-replay).
+Open `output/minimum_wage/pipeline_execution.html` for the report. Keep `pipeline_execution.ipynb`, `data.parquet` and `execution_report.json` together: they provide the replayable analysis, typed input snapshot and diagnostics. See [inspecting results and replay](docs/getting-started.md#inspect-results-and-replay).
 
 ## What is supported
 

@@ -115,9 +115,13 @@ def export_outputs(
         resolved_data_path: Optional[Path] = None
         if df is not None:
             assert resolved_output is not None
-            csv_path = resolved_output / data_filename
-            df.to_csv(csv_path, index=False)
-            parquet_path = Path(str(csv_path) + ".parquet")
+            base_path = resolved_output / data_filename
+            base_path.parent.mkdir(parents=True, exist_ok=True)
+            if base_path.suffix.lower() == ".parquet":
+                parquet_path = base_path
+            else:
+                df.to_csv(base_path, index=False)
+                parquet_path = base_path.with_suffix(".parquet")
             df.to_parquet(parquet_path)
             round_tripped = pd.read_parquet(parquet_path)
             try:

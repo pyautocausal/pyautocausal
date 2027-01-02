@@ -60,11 +60,41 @@ def test_dataframe_report_replay_preserves_labels_types_and_index(tmp_path):
     graph = ExecutableGraph().create_input_node('data', pd.DataFrame)
     graph.create_node('units', count_units, ['data'], display_function=print).fit(data=data)
     export_outputs(graph, df=data, output_path=tmp_path)
-    pd.testing.assert_frame_equal(data, pd.read_parquet(tmp_path / 'data.csv.parquet'))
+    assert not (tmp_path / 'data.csv.parquet').exists()
+    assert (tmp_path / 'data.csv').exists()
+    pd.testing.assert_frame_equal(data, pd.read_parquet(tmp_path / 'data.parquet'))
     assert '<pre>3\n</pre>' in (tmp_path / 'pipeline_execution.html').read_text()
     report = json.loads((tmp_path / 'execution_report.json').read_text())
-    assert report['export']['data']['loader'] == 'pd.read_parquet'
+    assert report['export']['data'] == {'path': 'data.parquet', 'loader': 'pd.read_parquet'}
     assert report['export']['state'] == 'completed'
+
+
+def test_export_outputs_custom_parquet_filename_writes_only_parquet(tmp_path):
+    data = pd.DataFrame({'id_unit': ['001', '01', '1'], 'y': [1.0, 2.0, 3.0]})
+    graph = ExecutableGraph().create_input_node('data', pd.DataFrame)
+    graph.create_node('total', lambda data: float(data['y'].sum()), ['data']).fit(data=data)
+
+    export_outputs(
+        graph,
+        df=data,
+        output_path=tmp_path,
+        data_filename='custom.parquet',
+        include_notebook=True,
+        include_html=False,
+    )
+
+    custom_parquet = tmp_path / 'custom.parquet'
+    assert custom_parquet.exists()
+    assert not (tmp_path / 'custom.parquet.parquet').exists()
+    assert not (tmp_path / 'custom.csv').exists()
+    assert not (tmp_path / 'data.csv').exists()
+    # Must be a genuine Parquet file (not overwritten with CSV)
+    pd.testing.assert_frame_equal(data, pd.read_parquet(custom_parquet))
+    report = json.loads((tmp_path / 'execution_report.json').read_text())
+    assert report['export']['data'] == {'path': 'custom.parquet', 'loader': 'pd.read_parquet'}
+    nb = nbformat.read(tmp_path / 'pipeline_execution.ipynb', as_version=4)
+    full_code = '\n'.join(c.source for c in nb.cells if c.cell_type == 'code')
+    assert "pd.read_parquet('custom.parquet')" in full_code
 
 
 def test_csv_loader_rejects_changed_input_instead_of_reporting_success(tmp_path):

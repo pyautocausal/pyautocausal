@@ -16,7 +16,7 @@ def main():
     parser.add_argument('--mode', choices=['base', 'all'], required=True)
     args = parser.parse_args()
     assert 'site-packages' in str(Path(pyautocausal.__file__).resolve()), pyautocausal.__file__
-    assert pyautocausal.__version__ == '0.2.1'
+    assert pyautocausal.__version__ == '0.2.2'
     for name in datasets.list_datasets():
         assert not datasets.load_dataset(name).empty
     assert datasets.load_minimum_wage().shape == (2500, 5)

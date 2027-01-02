@@ -31,6 +31,7 @@ from .staggered_did import (
     CallawaySantAnnaEstimator,
     fit_callaway_santanna_estimator,
     fit_callaway_santanna_nyt_estimator,
+    min_never_treated_units,
 )
 from .synthetic import (
     HainmuellerSynthEstimator,
@@ -108,4 +109,5 @@ __all__ = [
     "fit_t_learner",
     "fit_weighted_ols",
     "fit_x_learner",
+    "min_never_treated_units",
 ]

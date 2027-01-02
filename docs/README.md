@@ -1,6 +1,6 @@
 # PyAutoCausal documentation
 
-These guides describe the 0.2.1 APIs and supported workflows. Start with the [installation instructions](../README.md#installation); release artifacts are published on PyPI and the [v0.2.1 GitHub release](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.2.1). Affected results from 0.1.0 or 0.1.1 should be rerun after reading the [correction notes](../CHANGELOG.md).
+These guides describe the 0.2.2 APIs and supported workflows. Start with the [installation instructions](../README.md#installation); release artifacts are published on PyPI and the [v0.2.2 GitHub release](https://github.com/pyautocausal/pyautocausal/releases/tag/v0.2.2). Affected results from 0.1.0 or 0.1.1 should be rerun after reading the [correction notes](../CHANGELOG.md).
 
 ## Fit and inspect an analysis
 

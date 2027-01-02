@@ -54,7 +54,14 @@ from .base import (
 
 
 def _has_never_treated_spec(spec: StaggeredDiDSpec) -> bool:
-    return has_sufficient_never_treated_units(spec.data)
+    treat_col = spec.treatment_cols[0] if spec.treatment_cols else "treat"
+    return has_sufficient_never_treated_units(
+        spec.data,
+        n_controls=len(spec.control_cols),
+        unit_col=spec.unit_col,
+        treat_col=treat_col,
+        time_col=spec.time_col,
+    )
 
 
 def create_panel_decision_structure(

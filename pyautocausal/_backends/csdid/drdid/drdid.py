@@ -141,7 +141,7 @@ def drdid_rc(y, post, D, covariates, i_weights=None):
     
     inf_treat_or_post = np.dot(asy_lin_rep_ols_post, M1_post)
     inf_treat_or_pre = np.dot(asy_lin_rep_ols_pre, M1_pre)
-    inf_treat_or = inf_treat_or_post + inf_treat_or_pre
+    inf_treat_or = inf_treat_or_post - inf_treat_or_pre
     
     inf_treat = inf_treat_post - inf_treat_pre + inf_treat_or
     
@@ -158,7 +158,7 @@ def drdid_rc(y, post, D, covariates, i_weights=None):
     
     inf_cont_or_post = np.dot(asy_lin_rep_ols_post, M3_post)
     inf_cont_or_pre = np.dot(asy_lin_rep_ols_pre, M3_pre)
-    inf_cont_or = inf_cont_or_post + inf_cont_or_pre
+    inf_cont_or = inf_cont_or_post - inf_cont_or_pre
     
     inf_cont = inf_cont_post - inf_cont_pre + inf_cont_ps + inf_cont_or
     

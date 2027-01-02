@@ -22,7 +22,7 @@ See [bundled datasets](../pyautocausal/datasets/README.md) for preparation detai
 
 Open `pipeline_execution.html` in the requested output directory. Inspect the cleaning history, model assumptions and inference status before using an estimate. Previously generated reports from versions 0.1.0 and 0.1.1 should be rerun after reading the [correctness release notes](../CHANGELOG.md).
 
-Keep the generated `data.csv.parquet` file with each notebook. It preserves the input's types and identifiers during replay; `data.csv` is an additional copy for inspection. `execution_report.json` records estimation states, inference availability and the separate report-export status.
+Keep the generated `data.parquet` file with each notebook. It preserves the input's types and identifiers during replay; `data.csv` is an additional copy for inspection. `execution_report.json` records estimation states, inference availability and the separate report-export status.
 
 Run the notebook from its containing directory, with PyAutoCausal and the relevant extras installed. It replays the completed route; rerun the example script to validate and select a route for changed input. See [the output artifact guide](../docs/getting-started.md#inspect-results-and-replay).
 

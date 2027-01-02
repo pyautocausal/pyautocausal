@@ -93,8 +93,15 @@ def pre_process_did(
 
     if panel:
         if allow_unbalanced_panel:
-            panel = False
-            true_rep_cross_section = False
+            is_balanced = (
+                len(data) == data[idname].nunique() * len(tlist)
+                and not data.duplicated(subset=[idname, tname]).any()
+            )
+            if is_balanced:
+                n = len(data[idname].unique())
+            else:
+                panel = False
+                true_rep_cross_section = False
         else:
             keepers = data.dropna().index
             n_before = len(data[idname].unique())
