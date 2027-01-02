@@ -57,7 +57,7 @@ The output directory contains:
 | --- | --- |
 | `pipeline_execution.html` | Executed report to open in a browser. |
 | `pipeline_execution.ipynb` | Code for replaying the completed analysis path. |
-| `data.csv.parquet` | Typed input snapshot used by the notebook; preserves IDs, timestamps and column types. |
+| `data.parquet` | Typed input snapshot used by the notebook; preserves IDs, timestamps and column types. |
 | `data.csv` | Additional copy for inspection, not the notebook's replay input. |
 | `execution_report.json` | Node states, analysis provenance, recorded transformations and separate export status. |
 | `text/` and `plots/` | Method-specific saved summaries/figures and `text/pipeline_visualization.md`. |

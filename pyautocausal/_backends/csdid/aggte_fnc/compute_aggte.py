@@ -106,8 +106,7 @@ def compute_aggte(MP,
     if panel:
         dta = data[data[tname] == tlist[0]]
     else:
-        dta = data.groupby(idname).mean().reset_index()
-        dta = dta.iloc[:, 1:]
+        dta = data.drop_duplicates(subset=[idname]).reset_index(drop=True)
 
 # =============================================================================
 #  Treat data 2

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.2 — 2027-01-01 unbalanced staggered DiD & notebook export fixes
+
+### Callaway & Sant'Anna unbalanced panel & routing fixes
+- Preserved `pre_process_did`'s resolved `dp['panel']` flag in `ATTgt.__init__` and checked whether panels are actually balanced before switching to the unbalanced repeated-cross-section path, fixing unbalanced staggered panels while retaining balanced-panel estimation.
+- Fixed the pre-period outcome-regression influence-function sign error in `drdid_rc` (`inf_treat_or_post - inf_treat_or_pre` and `inf_cont_or_post - inf_cont_or_pre`).
+- Replaced `data.groupby(idname).mean().reset_index()` in `compute_aggte` with `data.drop_duplicates(subset=[idname]).reset_index(drop=True)`, preventing pandas 2.x crashes on non-numeric columns in unbalanced panels.
+- Added `na_rm: Optional[bool] = None` to `CallawaySantAnnaEstimator` (defaulting to `False` on balanced panels and `True` on unbalanced panels) and surfaced `is_balanced_panel`, `never_treated_effective_units`, `na_rm`, and `dropped_gt_cells` in `diagnostics`.
+- Exposed `min_never_treated_units(n_controls)` (`n_controls + 6`) and aligned `CallawaySantAnnaEstimator`, `has_sufficient_never_treated_units`, and `create_panel_graph()` (`_has_never_treated_spec`) so panels with fewer than `n_controls + 6` effective never-treated units cleanly route to `not_yet_treated` with an informative error citing `control_group='not_yet_treated'`.
+
+### Notebook & artifact export fixes
+- Fixed `export_outputs()` snapshot naming so `data_filename="data.csv"` writes `data.csv` + `data.parquet` (instead of `data.csv.parquet`) and `data_filename="*.parquet"` writes only Parquet without overwriting it with CSV.
+- Updated `NotebookExporter` Executive Summary rendering to list all non-event-study arm/comparison effects (up to 15 rows per node with a `... and N more` note) while keeping event-study / group-time panels concise with `primary_effect` and a dynamic/group effect count note.
+
 ## 0.2.1 — 2027-01-01 panel/SynthDID fixes & notebook export overhaul
 
 ### Panel & Synthetic Control fixes

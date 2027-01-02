@@ -37,6 +37,50 @@ from .visualizer import visualize_graph
 
 logger = logging.getLogger(__name__)
 
+_EVENT_STUDY_CAPABILITIES = frozenset({"event_study", "group_time"})
+_EVENT_STUDY_ESTIMAND_TOKENS = ("dynamic", "event_time", "event_study", "group_time", "cohort")
+_EXEC_SUMMARY_MAX_ROWS_PER_NODE = 15
+
+
+def _is_event_study_effect(eff: EffectEstimate) -> bool:
+    estimand = (eff.estimand or "").lower()
+    return any(token in estimand for token in _EVENT_STUDY_ESTIMAND_TOKENS)
+
+
+def _select_executive_summary_effects(
+    result: EstimationResult,
+    *,
+    max_rows: int = _EXEC_SUMMARY_MAX_ROWS_PER_NODE,
+) -> Tuple[List[EffectEstimate], int, int]:
+    """Select concise Executive Summary effects for an ``EstimationResult``.
+
+    Returns ``(displayed_effects, overflow_count, omitted_dynamic_count)``.
+    Event-study / group-time results stay concise (displaying ``primary_effect``
+    with a count of dynamic/group effects), while multi-arm / multi-comparison
+    results surface all non-event-study effects up to ``max_rows``.
+    """
+    has_event_cap = bool(result.capabilities & _EVENT_STUDY_CAPABILITIES)
+    if has_event_cap:
+        if result.primary_effect is not None:
+            extra = (
+                len(result.effects) - 1
+                if result.primary_effect in result.effects
+                else len(result.effects)
+            )
+            return [result.primary_effect], 0, max(0, extra)
+        return [], 0, len(result.effects)
+
+    non_event_effects = [eff for eff in result.effects if not _is_event_study_effect(eff)]
+    event_effects = [eff for eff in result.effects if _is_event_study_effect(eff)]
+
+    candidates: List[EffectEstimate] = []
+    if result.primary_effect is not None and result.primary_effect not in non_event_effects:
+        candidates.append(result.primary_effect)
+    candidates.extend(non_event_effects)
+
+    overflow = max(0, len(candidates) - max_rows)
+    return candidates[:max_rows], overflow, len(event_effects)
+
 
 def _require_nbformat():
     try:
@@ -107,6 +151,7 @@ class NotebookExporter:
     def _create_executive_summary(self, new_markdown_cell) -> None:
         """Add a concise executive summary table of estimation results and warnings."""
         effect_entries: List[Tuple[str, str, EffectEstimate]] = []
+        summary_notes: List[str] = []
         warnings_seen: List[str] = []
         seen_warn_set: set[str] = set()
 
@@ -115,9 +160,20 @@ class NotebookExporter:
                 continue
             value = node.get_result_value()
             if isinstance(value, EstimationResult):
-                eff = value.primary_effect
-                if eff is not None:
+                displayed, overflow, omitted_dynamic = _select_executive_summary_effects(value)
+                for eff in displayed:
                     effect_entries.append((node.name, value.method, eff))
+                if overflow > 0:
+                    summary_notes.append(
+                        f"... and {overflow} more effect(s) in `{_escape_md(node.name)}` "
+                        "(see node output below)."
+                    )
+                if omitted_dynamic > 0:
+                    verb = "also contains" if displayed else "contains"
+                    summary_notes.append(
+                        f"`{_escape_md(node.name)}` {verb} {omitted_dynamic} "
+                        "dynamic/group effect(s) (see node output below)."
+                    )
                 node_warnings = value.diagnostics.get("warnings")
                 if isinstance(node_warnings, Sequence) and not isinstance(node_warnings, (str, bytes)):
                     for w in node_warnings:
@@ -158,7 +214,7 @@ class NotebookExporter:
                     if val is not None and val != "" and val != ():
                         ctx_lines.append(f"`{_escape_md(key)}`={_escape_md(repr(val))}")
 
-        if not effect_entries and not ctx_lines and not warnings_seen:
+        if not effect_entries and not summary_notes and not ctx_lines and not warnings_seen:
             return
 
         lines = ["## Executive Summary", ""]
@@ -183,6 +239,10 @@ class NotebookExporter:
                     f"| {ci_cell} | {_fmt_number(eff.p_value, is_pvalue=True)} "
                     f"| `{_escape_md(eff.inference_status.value)}` |"
                 )
+            lines.append("")
+        if summary_notes:
+            for note in summary_notes:
+                lines.append(f"*{note}*")
             lines.append("")
         if warnings_seen:
             lines.append("**Diagnostic Warnings:**")

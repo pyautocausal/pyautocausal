@@ -1,6 +1,8 @@
-from typing import Callable, Any
+from typing import Callable, Any, Optional
 import pandas as pd
 import numpy as np
+
+from pyautocausal.estimators.staggered_did import min_never_treated_units
 
 
 def is_continuous(series: pd.Series) -> bool:
@@ -185,38 +187,67 @@ def has_never_treated_units(df: pd.DataFrame) -> bool:
 def has_sufficient_never_treated_units(
     df: pd.DataFrame,
     min_percentage: float = 0.1,
-    min_count: int = 2,
+    min_count: Optional[int] = None,
+    *,
+    n_controls: int = 0,
+    unit_col: str = "id_unit",
+    treat_col: str = "treat",
+    time_col: str = "t",
 ) -> bool:
     """
     Check if dataset has sufficient never-treated units for Callaway & Sant'Anna estimation.
-    
+
     A dataset should have a sufficient number of never-treated units to serve as a proper
-    control group for the Callaway & Sant'Anna estimator. This function checks that both
-    at least ``min_count`` units and at least ``min_percentage`` of units are never treated.
-    
+    control group for the Callaway & Sant'Anna estimator. By default, ``min_count`` uses
+    :func:`min_never_treated_units(n_controls)` (``n_controls + 6``) and checks effective
+    never-treated units (``never_treated_rows / n_periods`` when ``time_col`` is present)
+    alongside unique never-treated units and ``min_percentage``.
+
     Args:
-        df: DataFrame with 'treat' and 'id_unit' columns
+        df: DataFrame with treatment and unit columns
         min_percentage: Minimum percentage of units that should be never-treated (default: 0.1 or 10%)
-        min_count: Minimum number of never-treated units required (default: 2)
-        
+        min_count: Optional explicit minimum number of effective never-treated units required
+            (defaults to ``min_never_treated_units(n_controls)``)
+        n_controls: Number of adjustment covariates in the C&S specification (default: 0)
+        unit_col: Unit identifier column name (default: ``'id_unit'``)
+        treat_col: Treatment indicator column name (default: ``'treat'``)
+        time_col: Time period column name (default: ``'t'``)
+
     Returns:
         bool: True if dataset has sufficient never-treated units
     """
-    if not {'treat', 'id_unit'}.issubset(df.columns):
+    if not {treat_col, unit_col}.issubset(df.columns):
         return False
-        
-    all_units = df['id_unit'].unique()
+
+    all_units = df[unit_col].unique()
     total_units = len(all_units)
     if total_units == 0:
         return False
 
-    ever_treated_units = df[df['treat'] == 1]['id_unit'].unique()
+    ever_treated_units = df.loc[df[treat_col] == 1, unit_col].unique()
     never_treated_units = set(all_units) - set(ever_treated_units)
 
     never_treated_count = len(never_treated_units)
     never_treated_percentage = never_treated_count / total_units
 
-    return never_treated_count >= min_count and never_treated_percentage >= min_percentage
+    if time_col in df.columns:
+        n_periods = int(df[time_col].nunique())
+        if n_periods > 0:
+            never_treated_rows = int(df[unit_col].isin(never_treated_units).sum())
+            effective_never_treated = never_treated_rows / n_periods
+        else:
+            effective_never_treated = float(never_treated_count)
+    else:
+        effective_never_treated = float(never_treated_count)
+
+    required_count = (
+        min_never_treated_units(n_controls) if min_count is None else int(min_count)
+    )
+    return (
+        effective_never_treated >= required_count
+        and never_treated_count >= required_count
+        and never_treated_percentage >= min_percentage
+    )
 
 def has_covariate_imbalance(df: pd.DataFrame, threshold: float = 0.5, imbalance_threshold: float = 0.25) -> bool:
     """

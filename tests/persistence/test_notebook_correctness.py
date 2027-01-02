@@ -611,3 +611,136 @@ def test_provenance_deduplicates_identical_transformations_across_nodes():
     assert isinstance(report["nodes"]["data"]["analysis"]["transformations"]["time_period_mapping"], list)
     assert report["nodes"]["spec_node"]["analysis"]["transformations"] == {"same_as": "data"}
     assert report["nodes"]["fit_node"]["analysis"]["transformations"] == {"same_as": "data"}
+
+
+def test_executive_summary_renders_multi_arm_effects_and_keeps_event_study_concise(tmp_path):
+    from pyautocausal import CausalSpec, DatasetSchema
+    from pyautocausal.core.results import EffectEstimate, EstimationResult, InferenceStatus
+
+    dummy_spec = CausalSpec(
+        data=pd.DataFrame({"y": [1.0, 2.0], "t": [0, 1], "u": [1, 2]}),
+        schema=DatasetSchema(outcome="y", treatment="t", unit="u"),
+        design="cross_sectional",
+    )
+
+    # 1. Multi-arm experiment with 7 treatment arms where primary_effect is effects[0]
+    arms_7 = tuple(
+        EffectEstimate(
+            estimand="ATE",
+            estimate=float(i + 1),
+            se=0.25,
+            ci_low=float(i + 1) - 0.49,
+            ci_high=float(i + 1) + 0.49,
+            p_value=0.001,
+            inference_status=InferenceStatus.VALID,
+            label=f"arm_{i + 1} vs control",
+        )
+        for i in range(7)
+    )
+    res_7 = EstimationResult(
+        method="multi_arm_ols",
+        spec=dummy_spec,
+        primary_effect=arms_7[0],
+        effects=arms_7,
+        capabilities=frozenset({"ate"}),
+    )
+    g7 = ExecutableGraph().configure_runtime()
+    g7.create_node("fit", lambda: res_7)
+    g7.execute_graph()
+    nb7_path = tmp_path / "multi_arm_7.ipynb"
+    NotebookExporter(g7).export_notebook(nb7_path)
+    summary_7 = nbformat.read(nb7_path, as_version=4).cells[1].source
+    for i in range(7):
+        assert f"arm_{i + 1} vs control" in summary_7
+    assert "more effect(s)" not in summary_7
+
+    # 2. Multi-arm experiment with 20 arms caps at 15 rows with overflow footer
+    arms_20 = tuple(
+        EffectEstimate(
+            estimand="ATE",
+            estimate=float(i + 1),
+            se=0.1,
+            ci_low=float(i + 1) - 0.2,
+            ci_high=float(i + 1) + 0.2,
+            p_value=0.001,
+            inference_status=InferenceStatus.VALID,
+            label=f"arm_{i + 1:02d}",
+        )
+        for i in range(20)
+    )
+    res_20 = EstimationResult(
+        method="multi_arm_ols",
+        spec=dummy_spec,
+        primary_effect=arms_20[0],
+        effects=arms_20,
+        capabilities=frozenset({"ate"}),
+    )
+    g20 = ExecutableGraph().configure_runtime()
+    g20.create_node("fit", lambda: res_20)
+    g20.execute_graph()
+    nb20_path = tmp_path / "multi_arm_20.ipynb"
+    NotebookExporter(g20).export_notebook(nb20_path)
+    summary_20 = nbformat.read(nb20_path, as_version=4).cells[1].source
+    assert "arm_01" in summary_20
+    assert "arm_15" in summary_20
+    assert "arm_16" not in summary_20
+    assert "... and 5 more effect(s) in `fit`" in summary_20
+
+    # 3. Event-study panel with 50 dynamic periods stays concise
+    overall_att = EffectEstimate(
+        estimand="ATT",
+        estimate=2.5,
+        se=0.3,
+        ci_low=1.91,
+        ci_high=3.09,
+        p_value=1e-6,
+        inference_status=InferenceStatus.ASYMPTOTIC,
+    )
+    dyn_50 = tuple(
+        EffectEstimate(
+            estimand="dynamic_ATT",
+            estimate=2.0 + 0.01 * e,
+            se=0.4,
+            ci_low=1.2,
+            ci_high=2.8,
+            p_value=0.01,
+            inference_status=InferenceStatus.VALID,
+            label=f"e={e}",
+        )
+        for e in range(-25, 25)
+    )
+    res_es = EstimationResult(
+        method="callaway_santanna",
+        spec=dummy_spec,
+        primary_effect=overall_att,
+        effects=dyn_50,
+        capabilities=frozenset({"ate", "event_study", "group_time"}),
+    )
+    ges = ExecutableGraph().configure_runtime()
+    ges.create_node("fit", lambda: res_es)
+    ges.execute_graph()
+    nbes_path = tmp_path / "event_study.ipynb"
+    NotebookExporter(ges).export_notebook(nbes_path)
+    summary_es = nbformat.read(nbes_path, as_version=4).cells[1].source
+    assert "| `fit` | `callaway_santanna` | ATT | 2.5000 |" in summary_es
+    assert "e=-25" not in summary_es
+    assert "e=24" not in summary_es
+    assert "`fit` also contains 50 dynamic/group effect(s)" in summary_es
+
+    # 4. Event-study panel with primary_effect=None emits concise note without flooding table
+    res_es_no_primary = EstimationResult(
+        method="panel_ols",
+        spec=dummy_spec,
+        primary_effect=None,
+        effects=dyn_50[:12],
+        capabilities=frozenset({"ate", "regression", "panel", "event_study"}),
+    )
+    ges_np = ExecutableGraph().configure_runtime()
+    ges_np.create_node("es_fit", lambda: res_es_no_primary)
+    ges_np.execute_graph()
+    nbes_np_path = tmp_path / "event_study_no_primary.ipynb"
+    NotebookExporter(ges_np).export_notebook(nbes_np_path)
+    summary_es_np = nbformat.read(nbes_np_path, as_version=4).cells[1].source
+    assert "## Executive Summary" in summary_es_np
+    assert "`es_fit` contains 12 dynamic/group effect(s)" in summary_es_np
+    assert "e=-25" not in summary_es_np

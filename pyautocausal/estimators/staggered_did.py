@@ -24,6 +24,17 @@ _CONTROL_GROUP_ALIASES: dict[str, str] = {
     "notyettreated": "not_yet_treated",
 }
 
+
+def min_never_treated_units(n_controls: int = 0) -> int:
+    """Return the minimum effective never-treated units required for C&S ``never_treated``.
+
+    Matches the backend threshold ``reqsize = n_cov + 5`` where ``n_cov = 1 + n_controls``
+    (intercept plus explicit numeric covariates).
+    """
+    if n_controls < 0:
+        raise ValueError(f"n_controls must be non-negative, got {n_controls}")
+    return int(n_controls) + 6
+
 _CS_RESERVED_COLUMNS = {
     "Intercept",
     "w",
@@ -152,6 +163,7 @@ class CallawaySantAnnaEstimator:
     biters: int = 1000
     alpha: float = 0.05
     est_method: str = "dr"
+    na_rm: Optional[bool] = None
     name: str = "callaway_santanna"
 
     def __post_init__(self) -> None:
@@ -202,12 +214,31 @@ class CallawaySantAnnaEstimator:
             renamed_df, outcome_col, unit_col, time_col, g_col, mapped_controls
         )
         data_cs[g_col] = data_cs[g_col].fillna(0)
+        n_periods = int(data_cs[time_col].nunique())
+        never_treated_mask = data_cs[g_col] == 0
+        n_never_treated_units = int(data_cs.loc[never_treated_mask, unit_col].nunique())
+        never_treated_rows = int(never_treated_mask.sum())
+        never_treated_effective_units = (
+            float(never_treated_rows / n_periods) if n_periods > 0 else 0.0
+        )
+        required_never_treated = min_never_treated_units(len(mapped_controls))
         if self.control_group == "never_treated":
-            n_never_treated = int(data_cs.loc[data_cs[g_col] == 0, unit_col].nunique())
-            if n_never_treated < 2:
+            if (
+                never_treated_effective_units < required_never_treated
+                or n_never_treated_units < required_never_treated
+            ):
+                if never_treated_effective_units == float(n_never_treated_units):
+                    found_desc = f"found {n_never_treated_units}"
+                else:
+                    found_desc = (
+                        f"found {never_treated_effective_units:.2f} effective across "
+                        f"{n_never_treated_units} unique unit(s)"
+                    )
                 raise ValueError(
-                    f"Callaway & Sant'Anna with control_group='never_treated' requires at least 2 "
-                    f"never-treated units (found {n_never_treated}); try control_group='not_yet_treated'."
+                    f"Callaway & Sant'Anna with control_group='never_treated' requires at least "
+                    f"{required_never_treated} effective never-treated units for "
+                    f"{len(mapped_controls)} control(s) ({found_desc}); "
+                    f"try control_group='not_yet_treated'."
                 )
         cg_arg = ["nevertreated"] if self.control_group == "never_treated" else ["notyettreated"]
 
@@ -229,14 +260,40 @@ class CallawaySantAnnaEstimator:
         att_gt.fit(est_method=self.est_method, base_period="varying", bstrap=True, random_state=rng)
         att_gt.summ_attgt(n=4)
 
+        is_balanced_panel = bool(att_gt.dp["panel"])
+        effective_na_rm = (not is_balanced_panel) if self.na_rm is None else bool(self.na_rm)
+        inv_time_mapping = {
+            i + 1: (val.item() if isinstance(val, np.generic) else val)
+            for i, val in enumerate(sorted(renamed_df[time_col].unique()))
+        }
+        dropped_gt_cells: list[tuple[Any, Any]] = []
+        if effective_na_rm:
+            for g_enc, t_enc, att_val in zip(
+                att_gt.results["group"],
+                att_gt.results["year"],
+                att_gt.results["att"],
+            ):
+                if np.isnan(att_val):
+                    g_key = int(g_enc)
+                    t_key = int(t_enc)
+                    dropped_gt_cells.append(
+                        (inv_time_mapping.get(g_key, g_key), inv_time_mapping.get(t_key, t_key))
+                    )
+
         att_gt_overall = copy.deepcopy(att_gt)
-        att_gt_overall.aggte(typec="simple", bstrap=True, cband=True, random_state=rng)
+        att_gt_overall.aggte(
+            typec="simple", na_rm=effective_na_rm, bstrap=True, cband=True, random_state=rng
+        )
 
         att_gt_dynamic = copy.deepcopy(att_gt)
-        att_gt_dynamic.aggte(typec="dynamic", bstrap=True, cband=True, random_state=rng)
+        att_gt_dynamic.aggte(
+            typec="dynamic", na_rm=effective_na_rm, bstrap=True, cband=True, random_state=rng
+        )
 
         att_gt_group = copy.deepcopy(att_gt)
-        att_gt_group.aggte(typec="group", bstrap=True, cband=True, random_state=rng)
+        att_gt_group.aggte(
+            typec="group", na_rm=effective_na_rm, bstrap=True, cband=True, random_state=rng
+        )
 
         z_crit = float(norm.ppf(1.0 - self.alpha / 2.0))
         overall_atte = att_gt_overall.atte
@@ -347,25 +404,44 @@ class CallawaySantAnnaEstimator:
             if isinstance(agg, dict) and "inference" in agg:
                 inference_diag[key] = agg["inference"]
 
+        diagnostics: dict[str, Any] = {
+            "control_group": self.control_group,
+            "random_state": self.random_state,
+            "bootstrap_iterations": self.biters,
+            "column_mapping": column_mapping,
+            "is_balanced_panel": is_balanced_panel,
+            "na_rm": effective_na_rm,
+            "dropped_gt_cells": dropped_gt_cells,
+            "never_treated_effective_units": never_treated_effective_units,
+            "inference": inference_diag,
+        }
+        if dropped_gt_cells:
+            diagnostics["warnings"] = [
+                f"Dropped {len(dropped_gt_cells)} missing (group, time) cell(s) during "
+                f"aggregation (na_rm=True): {dropped_gt_cells}."
+            ]
+
         return EstimationResult(
             method=self.name if self.control_group == "never_treated" else "callaway_santanna_nyt",
             spec=spec,
             primary_effect=primary_effect,
             effects=tuple(dynamic_effects_list),
-            diagnostics={
-                "control_group": self.control_group,
-                "random_state": self.random_state,
-                "bootstrap_iterations": self.biters,
-                "column_mapping": column_mapping,
-                "inference": inference_diag,
-            },
+            diagnostics=diagnostics,
             capabilities=frozenset({"ate", "event_study", "group_time"}),
             raw_model=raw_model,
         )
 
 
-def _fit_cs_wrapper(spec: Any, *, control_group: str, random_state: Optional[int] = 42):
-    estimator = CallawaySantAnnaEstimator(control_group=control_group, random_state=random_state)
+def _fit_cs_wrapper(
+    spec: Any,
+    *,
+    control_group: str,
+    random_state: Optional[int] = 42,
+    na_rm: Optional[bool] = None,
+):
+    estimator = CallawaySantAnnaEstimator(
+        control_group=control_group, random_state=random_state, na_rm=na_rm
+    )
     if isinstance(spec, CausalSpec):
         return estimator.fit(spec)
     spec = copy.copy(spec)
@@ -376,11 +452,19 @@ def _fit_cs_wrapper(spec: Any, *, control_group: str, random_state: Optional[int
     return spec
 
 
-def fit_callaway_santanna_estimator(spec, random_state: Optional[int] = 42):
+def fit_callaway_santanna_estimator(
+    spec, random_state: Optional[int] = 42, na_rm: Optional[bool] = None
+):
     """Fit Callaway & Sant'Anna (2021) using never-treated controls."""
-    return _fit_cs_wrapper(spec, control_group="never_treated", random_state=random_state)
+    return _fit_cs_wrapper(
+        spec, control_group="never_treated", random_state=random_state, na_rm=na_rm
+    )
 
 
-def fit_callaway_santanna_nyt_estimator(spec, random_state: Optional[int] = 42):
+def fit_callaway_santanna_nyt_estimator(
+    spec, random_state: Optional[int] = 42, na_rm: Optional[bool] = None
+):
     """Fit Callaway & Sant'Anna (2021) using not-yet-treated controls."""
-    return _fit_cs_wrapper(spec, control_group="not_yet_treated", random_state=random_state)
+    return _fit_cs_wrapper(
+        spec, control_group="not_yet_treated", random_state=random_state, na_rm=na_rm
+    )

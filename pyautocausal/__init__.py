@@ -7,7 +7,7 @@ Quick Start:
     >>> results = pipeline.fit(df=your_panel_data)
 """
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 __author__ = "Nicholas Topousis, Yogam Tchokni"
 __email__ = "nicktopousis@gmail.com"
 

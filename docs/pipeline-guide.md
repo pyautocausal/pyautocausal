@@ -156,7 +156,7 @@ The helper writes:
 | File | Purpose |
 | --- | --- |
 | `data.csv` | Inspectable copy of the supplied DataFrame. |
-| `data.csv.parquet` | Checked snapshot used for replay, retaining identifiers, dtypes and index. |
+| `data.parquet` | Checked snapshot used for replay, retaining identifiers, dtypes and index. |
 | `text/pipeline_visualization.md` | Graph structure and execution states. |
 | `pipeline_execution.ipynb` | Notebook of the completed analysis path. |
 | `pipeline_execution.html` | Results from executing that notebook. |
